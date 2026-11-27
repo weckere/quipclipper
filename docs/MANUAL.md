@@ -257,7 +257,10 @@ Matches under 60 are left out (`--min-score` in the CLI, `min_score` in the API)
   query highlighted and a score on each line. On a wide screen (1250 px and up) clicking
   a line previews the lines around it, with **Open in workspace**; on a narrower one it
   opens the file with that line selected.
-- Each result line has **★** (bookmark it) and **✂** (clip it) on hover or focus.
+- Each result line has its buttons beside it (on hover or focus with a mouse, always on a
+  touch screen): **Open in workspace** (the box-and-arrow button: the file with that line
+  selected, at any width), listen, **★** (bookmark it), **✂** (clip it), copy link, Play on…
+  and Send to LeadStinger. On a phone they wrap under the line, beside its score.
 - Tick lines (or **Select all**) to act on several: **Bookmark selected**, **Clip
   selected**, and the **Send to LeadStinger** toggle beside it. **Options** opens the
   batch options: Video / Audio only, Split channels (pick the channel groups), Exact,

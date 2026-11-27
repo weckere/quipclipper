@@ -245,7 +245,7 @@ COMMANDS: tuple[Command, ...] = (
             params=(Param("path", "str", "Media file.", main=True, required=True),
                     Param("langs", "str", "Preferred subtitle languages for picking the "
                           "best track, comma-separated (e.g. en,es).")),
-            mode="both", shortcut="tracks", ui="Opening an item; stream selector"),
+            mode="both", shortcut="tracks", ui="Opening an item (Open in workspace, also on a search hit); stream selector"),
     Command("item.script", "Print a file's subtitle script (every cue with its times).",
             "GET", "/api/items/subtitles",
             params=(Param("path", "str", "Media file.", main=True, required=True),

@@ -51,6 +51,7 @@ MARKED_CONTROLS: dict[str, int] = {
     "leadstinger.quip": 4,    # the workspace button, the search and bookmarks toggles (one line, by link) and a search hit's button
     "leadstinger.link": 3,    # Send to LeadStinger on a clip row and on a set row, and the clips toggle
     "jellyfin.sessions": 2,   # the Now playing card (library) and the Now playing scope
+    "item.info": 2,           # the stream selector and a search hit's Open in workspace button
     "item.link": 2,           # Copy link in the workspace and on a search hit
     "jellyfin.play": 3,       # Play on… in the workspace, on a search hit and on a Matches row
     "play.targets": 3,        # the same three Play on… buttons list the play targets too

@@ -1076,6 +1076,7 @@ async function dialogueSearch(query, folders) {
         `</div>` +
         `<span class="hit-score" title="${SCORE_TITLE}">${hit.score}%</span>` +
         `<div class="hit-actions">` +
+          `<button type="button" class="mark-icon-btn hit-open" data-action="item.info" title="Open this file in the workspace with the line selected" aria-label="Open the line at ${hit.start_ts} in the workspace">${iconSvg("open")}</button>` +
           `<button type="button" class="mark-icon-btn hit-listen" data-action="item.listen" data-at="${hit.start_ts}" data-state="idle" aria-pressed="false" title="${LISTEN_TITLE}" aria-label="Listen to the line at ${hit.start_ts}">${iconSvg("play")}</button>` +
           `<button type="button" class="mark-icon-btn hit-bookmark" data-action="bookmark.add" title="Save this line as a bookmark" aria-label="Bookmark the line at ${hit.start_ts}"><span class="star" aria-hidden="true">★</span></button>` +
           `<button type="button" class="mark-icon-btn make-clip-btn hit-clip" data-action="clip.create" title="Cut a clip of this line with the bar's options" aria-label="Clip the line at ${hit.start_ts}"><span class="scissors" aria-hidden="true">✂</span></button>` +
@@ -1115,6 +1116,7 @@ async function dialogueSearch(query, folders) {
       });
       // Wide screens: a click previews the line in context; the preview's button opens it.
       // Narrow screens (no preview panel): a click opens the file with the cue selected.
+      li.querySelector(".hit-open").onclick = (e) => { e.stopPropagation(); open(); };
       const main = li.querySelector(".hit-main");
       const activate = () => (previewOn() ? focusHit(li, hit, open) : open());
       main.onclick = activate;

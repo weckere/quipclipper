@@ -11,6 +11,13 @@ Every commit on `dev` that changes behaviour adds a line under **Unreleased**;
 
 ## [Unreleased]
 
+### Fixed
+
+- **Each search result has an Open in workspace button**, beside listen, ★ and ✂, at every
+  width. Before, the only one sat in the preview panel, which phones don't show, so on a
+  phone nothing on screen said a tap on the line opened it. On a narrow screen the result's
+  buttons now wrap beside its score instead of covering it.
+
 ### LineFinder (M27)
 
 - **Play targets: send a line to a paired TV app and it plays it, e.g. in VLC.** A paired

@@ -1148,11 +1148,13 @@ footer { padding: 2rem 1.25rem; font-size: 0.8rem; }
 .batch-bar.sticky { position: sticky; bottom: 0.75rem; z-index: 8; box-shadow: 0 10px 28px #0006; margin-top: 0.75rem; }
 
 @media (max-width: 600px) {
-  .dialogue-hit { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; gap: 0.2rem 0.6rem; align-items: center; }
+  /* Line on top; the score and the buttons share the row under it. The buttons take the
+     rest of that row and wrap onto another when they don't fit, so they never cover the score. */
+  .dialogue-hit { display: grid; grid-template-columns: auto auto minmax(0, 1fr); gap: 0.4rem 0.6rem; align-items: center; }
   .dialogue-hit .hit-check { grid-row: 1 / 3; }
   .dialogue-hit .hit-main { grid-column: 2 / 4; }
-  .dialogue-hit .hit-score { grid-column: 2; justify-self: start; }
-  .dialogue-hit .hit-actions { grid-column: 3; grid-row: 2; }
+  .dialogue-hit .hit-score { grid-column: 2; grid-row: 2; justify-self: start; }
+  .dialogue-hit .hit-actions { grid-column: 3; grid-row: 2; flex-wrap: wrap; min-width: 0; }
   .dialogue-hit .hit-time { font-size: 0.75rem; white-space: nowrap; }
 }
 
