@@ -71,9 +71,9 @@ def test_safaris_own_player_counts_a_finished_playlist_by_its_length():
     growing = _function("transcodeGrowing")
     assert "currentDuration - HLS_SEGMENT_SLACK" in growing
     slack = int(re.search(r"const HLS_SEGMENT_SLACK = (\d+);", _js()).group(1))
-    app = (WEB / "backend" / "quipclipper_web" / "app.py").read_text()
-    hls_time = int(re.search(r'"-hls_time", "(\d+)"', app).group(1))
-    assert slack >= 2 * hls_time  # a segment can run to the next keyframe, past -hls_time
+    segs = (WEB / "backend" / "quipclipper_web" / "hls_segments.py").read_text()
+    step = float(re.search(r"^STEP = ([\d.]+)", segs, re.M).group(1))
+    assert slack >= step  # a segment can run to the next keyframe, past its STEP
 
 
 def test_every_seek_on_an_hls_source_goes_through_seek_player():

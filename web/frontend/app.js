@@ -164,11 +164,11 @@ function destroyHls() {
 }
 
 // --- Seeks past a growing transcode (M20) ---
-// An HLS transcode segments the file from its start, faster than real time, into a
-// playlist that grows until ffmpeg finishes. Until then the element knows only the part
-// segmented so far and clamps a seek past it to the playlist's end: a line at 36:17 played
-// from 22:05, a link's t=1800 from 0:10. Such a seek is held instead (paused, with a note)
-// and made once the playlist reaches it.
+// An HLS playlist that is still growing (EXT-X-ENDLIST not yet written) lets the element
+// seek only as far as it goes, and clamps a seek past it to the playlist's end: a line at
+// 36:17 played from 22:05. Such a seek is held instead (paused, with a note) and made once
+// the playlist reaches it. The server's playlists have been the whole file from the first
+// request since D-149, so nothing is held today; this stays as the guard for one that grows.
 let heldSeek = null;  // { t, play, item, timer } while a seek waits for the transcode
 
 /** The end of what the element can seek to now (0 before it has a playlist). */
@@ -191,6 +191,12 @@ function beyondTranscodeEdge(t, edge, growing) {
   return growing && t > edge + 0.5;
 }
 
+/** The playlist's start (D-149): the server lays its segment grid through the keyframe at
+ *  or before `at`, so the first segment the player loads is the line's. */
+function hlsStart(at) {
+  return at > 0 ? `&start=${Math.round(at * 1000) / 1000}` : "";
+}
+
 /** Is the element playing an HLS playlist (hls.js, or Safari's own)? */
 function isHlsSource(player) {
   return !!hls || player.src.includes("/api/media/hls");
@@ -203,7 +209,7 @@ function transcodeGrowing(player) {
   if (hls) return hls.latestLevelDetails ? hls.latestLevelDetails.live : true;
   return currentDuration > 0 && seekableEnd(player) < currentDuration - HLS_SEGMENT_SLACK;
 }
-const HLS_SEGMENT_SLACK = 15;  // a long segment (EXT-X-TARGETDURATION; -hls_time is 6)
+const HLS_SEGMENT_SLACK = 15;  // a long segment (EXT-X-TARGETDURATION; hls_segments.STEP is 10)
 
 /** Seek the element to `t` (and play, if asked), or hold the seek while a transcode
  *  hasn't segmented that far yet. */
@@ -2544,7 +2550,9 @@ async function openItem(path, name, opts) {
   // iOS Safari can't play Matroska/Opus, raw .mkv, or a chunked progressive MP4
   // (it needs HTTP range support). It plays HLS natively, so iOS uses the HLS
   // endpoint with the browser's own controls/seeking instead of our transcode.
-  const hlsUrl = "/api/media/hls" + qp(path) + (iosVideoReencode ? "&venc=1" : "");
+  // The playlist starts at the line (D-149): its segments are cut from there on request.
+  const hlsUrl = "/api/media/hls" + qp(path) + (iosVideoReencode ? "&venc=1" : "") +
+    hlsStart(seekTarget);
   // A YouTube item has no local file: it plays either through the official
   // YouTube embed (per-browser Player setting; the default on iOS) or the
   // server transcode stream (ffmpeg reading resolved googlevideo URLs).
@@ -2655,11 +2663,12 @@ async function openItem(path, name, opts) {
     return p;
   }
 
-  // The desktop HLS playlist for the current stream selection. A different
-  // audio stream / channel subset is a different token server-side, so this
+  // The desktop HLS playlist for the current stream selection, starting at `at` (s). A
+  // different audio stream / channel subset is a different token server-side, so this
   // starts (or reuses) its own set of segments.
-  function hlsDesktopUrl() {
-    return "/api/media/hls" + qp(path) + (videoReencode ? "&venc=1" : "") + streamParams();
+  function hlsDesktopUrl(at) {
+    return "/api/media/hls" + qp(path) + (videoReencode ? "&venc=1" : "") + streamParams() +
+      hlsStart(at);
   }
 
   /** Point the element at an HLS playlist, optionally seeking once it loads.
@@ -2694,9 +2703,9 @@ async function openItem(path, name, opts) {
           if (data && data.fatal && hls === inst) fallbackToPipe(playerTime());
         });
         inst.loadSource(url);
-        // The playlist grows while the transcode runs, and the element's duration with it:
-        // the seek bar read 30:00 on a 2:07 film. hls.js keeps a duration override over the
-        // playlist's, so the bar spans the probed duration from the start (M20).
+        // The seek bar spans the probed duration, whatever the playlist says: hls.js keeps a
+        // duration override over the playlist's (M20; a growing playlist once made the bar
+        // read 30:00 on a 2:07 film).
         inst.attachMedia(probedDuration > 0
           ? { media: player, overrides: { duration: probedDuration } }
           : player);
@@ -2730,7 +2739,7 @@ async function openItem(path, name, opts) {
     const pos = isTranscoding ? (player.currentTime + transcodeOffset) : player.currentTime;
     const wasPlaying = !player.paused;
     if (useHls && !isTranscoding) {
-      startHls(hlsDesktopUrl(), pos || 0, wasPlaying);
+      startHls(hlsDesktopUrl(pos), pos || 0, wasPlaying);
       return;
     }
     isTranscoding = true;
@@ -2947,7 +2956,7 @@ async function openItem(path, name, opts) {
     seekHint.hidden = true;
     transcodeOffset = 0;
     player.preload = "metadata";
-    startHls(hlsDesktopUrl(), seekTarget, false);
+    startHls(hlsDesktopUrl(seekTarget), seekTarget, false);
   } else if (needsTranscode) {
     seekBar.hidden = false;
     seekHint.hidden = false;

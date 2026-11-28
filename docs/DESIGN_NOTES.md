@@ -890,6 +890,38 @@ WebSocket (a second protocol for nginx, the password gate and the apps, for no g
 rate), and the TV registering with an explicit call (a poll that is its own registration
 can't leave a stale "listening" behind).
 
+**The player's HLS starts at the line** (D-149). A file the browser can't play as it is
+(AC3/E-AC3/DTS audio, a video codec that needs re-encoding, and every video on iOS) plays
+through `GET /api/media/hls`. That used to be one ffmpeg from 0:00 into a growing playlist,
+so a line 43 minutes in waited for 43 minutes of film to be transcoded (71 s for The
+Mandalorian S02E01's line at 43:34, measured 2026-11-27). Now the playlist is a VOD playlist
+of the whole file, known at once, and each fMP4 segment is cut by its own ffmpeg when the
+player asks for it (`web/backend/quipclipper_web/hls_segments.py`), with the next two cut
+ahead and every cut kept on disk under the state dir:
+
+- *The grid* is 10 s segments laid through the line's keyframe (the start links' grid,
+  D-137). With the video copied, segment `j` holds `[cut_j, cut_j+1)`, `cut` being the
+  keyframe at or before each grid point; re-encoded (`venc=1`) or audio-only, the cuts are
+  the grid points. The first segment loaded begins at its playlist time, so both players
+  read the file's own time and subtitles need no shift.
+- *Seamless audio.* An AAC encoder's first frame is priming and its last is padded, so
+  segments encoded apart click at every join. Each cut decodes from 1 s earlier, at a point
+  on the audio's 1024-sample frame grid, and a `noise` bitstream filter drops the encoded
+  frames outside the cut: every segment's frames fall on one grid and abut exactly.
+- *Timestamps.* `-copyts` keeps the file's times, `-use_editlist 0` keeps the video's
+  presentation times (an edit list made them 0.1 s late), and `-output_ts_offset 10` keeps
+  the first segment's decode times above zero. Every segment's `moov` is the same, so the
+  first cut writes the one `init.mp4`.
+- *Why fMP4,* not MPEG-TS like the start links: Safari plays HEVC over HLS only in fMP4.
+
+Measured on wizrock against the live library (2026-11-27): the line's segment is ready
+~1 s after the playlist is asked for (stream copy) and 1.4–3 s with `venc=1` (software
+H.264); a seek elsewhere takes the same. hls.js puts the element's clock one B-frame delay
+(~0.08 s) after the file's, as it maps its timeline from a segment's decode time.
+*Alternatives considered:* keeping one encoder but starting it at the line and restarting
+it on a far seek (the audio stays continuous, but the playlist must then match the encoder's
+keyframe cuts or the frontend keep an offset), and MPEG-TS segments (no HEVC on iOS).
+
 ---
 
 ## 19. Releases and the version

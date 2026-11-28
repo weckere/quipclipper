@@ -92,7 +92,7 @@ from quipclipper_web import (
 )
 from quipclipper_web import caller as caller_mod
 from quipclipper_web import folder_cache
-from quipclipper_web import media_links, play_targets, start_links
+from quipclipper_web import hls_segments, media_links, play_targets, start_links
 from quipclipper_web import index_changes as index_changes_mod
 from quipclipper_web import line_index as line_index_mod
 from quipclipper_web.bookmarks import BookmarkStore
@@ -186,16 +186,12 @@ _render_clip_template = render_clip_template
 # device the NixOS module / docker-compose passes in).
 _VAAPI_DEVICE = os.environ.get("QC_VAAPI_DEVICE") or "/dev/dri/renderD128"
 
-# How long an /api/media/hls playlist request waits for ffmpeg to produce the
-# first segment before giving up with a 504. A stream-copied source manages it
-# almost immediately, but a software H.264 re-encode (venc=1, no VAAPI) of a
-# long high-resolution source has to encode a whole 6s segment first and can
-# take far longer than the 15s this used to allow — timing out on exactly the
-# files that need the re-encode most. The proxies in front of this
-# (nix/nixos-module.nix, web/nginx/nginx.conf) allow longer still, so a caller
-# sees this clean 504 rather than a gateway timeout.
-_HLS_START_TIMEOUT = 120.0
-_HLS_START_POLL = 0.1
+# How long one /api/media/hls segment may take to cut before it fails with a 502 (D-149).
+# A copied segment takes well under a second; a software H.264 re-encode (venc=1, no
+# VAAPI) of a high-resolution source can take many times its length. The proxies in front
+# of this (nix/nixos-module.nix, web/nginx/nginx.conf) allow longer still, so a caller sees
+# this clean error rather than a gateway timeout.
+_HLS_SEGMENT_TIMEOUT = 120.0
 
 
 def _vaapi_h264_available() -> bool:
@@ -3748,72 +3744,39 @@ def create_app(settings: Settings | None = None,
             "Content-Disposition": f"inline; filename*=UTF-8''{quote(name)}",
         })
 
-    # --- HLS (iOS playback) ---------------------------------------------------
+    # --- HLS (the player's stream: iOS, and desktop via hls.js) ---------------
     # iOS Safari can't play progressive Matroska/Opus, raw .mkv, or a chunked
-    # MP4 (it needs HTTP range support a live ffmpeg pipe can't give). HLS is its
-    # native streaming format: ffmpeg segments the file (video stream-copied,
-    # audio -> AAC) as fMP4 into a temp dir under the state dir; we serve the
-    # playlist + segments and iOS handles seeking natively.
+    # MP4 (it needs HTTP range support a live ffmpeg pipe can't give), and a
+    # desktop browser can't play AC3/DTS/… audio. HLS plays both: a VOD playlist
+    # over the whole file whose fMP4 segments are cut on request, from wherever
+    # the player starts or seeks to (D-149, hls_segments).
     _hls_root = settings.state_dir / "hls"
-    # A sentinel value is registered here *before* the first await when starting
-    # a transcode, so two concurrent requests for the same token can't both
-    # launch ffmpeg into the same dir (C2). A None entry means "starting".
-    _hls_procs: dict[str, asyncio.subprocess.Process | None] = {}
-    _hls_lock = asyncio.Lock()
-    _HLS_FILE_RE = re.compile(r"^(init\.mp4|seg\d+\.m4s)$")
+    _hls_plans: dict[str, hls_segments.Plan] = {}    # token -> its stream (also plan.json)
+    _hls_cutting: dict[tuple[str, int], asyncio.Future] = {}   # (token, j) being cut
+    _hls_slots = asyncio.Semaphore(hls_segments.MAX_PROCS)
+    _hls_tasks: set[asyncio.Task] = set()            # prefetches, kept from the GC
 
     def _hls_token(
-        p: Path, venc: int = 0, audio: int | None = None, chan: str | None = None
+        p: Path, venc: int = 0, audio: int | None = None, chan: str | None = None,
+        start: float = 0.0,
     ) -> str:
         # Include the source mtime so replacing the file (same path) yields a new
         # token and fresh segments — otherwise stale segments are served (C3).
         # `audio`/`chan` are part of the key too: picking a different audio stream
-        # or channel subset (B17) produces different segments, so it must not
-        # reuse — or overwrite — the dir another selection is streaming from.
+        # or channel subset (B17) produces different segments. So is the grid's
+        # start point: another line's grid cuts the file elsewhere.
         try:
             mtime = p.stat().st_mtime
         except OSError:
             mtime = 0.0
-        key = f"{p}:{mtime}:{venc}:{audio}:{chan}"
+        key = f"{p}:{mtime}:{venc}:{audio}:{chan}:{start:.3f}"
         return hashlib.sha256(key.encode()).hexdigest()[:16]
 
-    def _hls_complete(playlist: Path) -> bool:
-        """True only if the transcode finished — the playlist has EXT-X-ENDLIST.
-
-        A playlist that merely *exists* may be a truncated leftover from a crash
-        or restart; reusing it would serve a partial video forever (C1)."""
-        try:
-            return "#EXT-X-ENDLIST" in playlist.read_text(encoding="utf-8")
-        except OSError:
-            return False
-
-    def _hls_error(d: Path, limit: int = 300) -> str:
-        """ffmpeg's last stderr line for this token — the actual reason a
-        transcode refused to start, rather than a bare timeout. Empty when the
-        log is missing or says nothing useful."""
-        try:
-            text = (d / "ffmpeg.log").read_text(encoding="utf-8", errors="replace")
-        except OSError:
-            return ""
-        lines = [ln.strip() for ln in text.splitlines() if ln.strip()]
-        return lines[-1][:limit] if lines else ""
-
     def _touch_hls(d: Path) -> None:
-        """Bump a token dir's mtime so an actively-watched session isn't pruned.
-
-        ffmpeg races ahead and stops writing once the (fast) transcode finishes,
-        so the dir mtime would otherwise freeze and _prune_hls could delete a dir
-        the viewer is still streaming from (C4). Called on each playlist/segment
-        access to keep the last-access time current."""
+        """Bump a token dir's mtime on each playlist/segment access, so _prune_hls
+        leaves a stream someone is watching alone (C4)."""
         with contextlib.suppress(OSError):
             os.utime(d, None)
-
-    def _reap_hls() -> None:
-        """Drop registry entries whose ffmpeg has exited, so _hls_procs doesn't
-        grow without bound over a long-running server (R4)."""
-        for tok, pr in list(_hls_procs.items()):
-            if pr is not None and pr.returncode is not None:
-                del _hls_procs[tok]
 
     def _prune_hls(max_age: float = 2 * 3600) -> None:
         if not _hls_root.is_dir():
@@ -3823,6 +3786,17 @@ def create_app(settings: Settings | None = None,
             with contextlib.suppress(OSError):
                 if d.is_dir() and now - d.stat().st_mtime > max_age:
                     shutil.rmtree(d, ignore_errors=True)
+                    _hls_plans.pop(d.name, None)
+
+    def _hls_plan(token: str) -> hls_segments.Plan | None:
+        """A token's stream: in memory, else from its dir (made before a restart)."""
+        got = _hls_plans.get(token)
+        if got is None:
+            with contextlib.suppress(OSError, ValueError, TypeError, KeyError):
+                got = hls_segments.Plan.from_json(
+                    (_hls_root / token / "plan.json").read_text(encoding="utf-8"))
+                _hls_plans[token] = got
+        return got
 
     @app.get("/api/media/hls")
     async def hls_playlist(
@@ -3830,30 +3804,24 @@ def create_app(settings: Settings | None = None,
         venc: int = Query(0),
         audio: int | None = Query(None, ge=0),
         chan: str | None = Query(None),
+        start: float = Query(0.0, ge=0),
     ) -> Response:
-        """Start (or reuse) an on-the-fly HLS transcode; return its playlist.
-
-        Segment/init URIs are rewritten to absolute API paths so the playlist's
-        query-string URL doesn't break relative resolution. The player reloads
-        this URL to pick up new segments; ffmpeg races ahead of real time and
-        appends EXT-X-ENDLIST when done, enabling full seeking. Video is
-        stream-copied (iOS decodes H.264/HEVC); ``venc=1`` re-encodes it to H.264
-        for codecs the browser can't decode (XviD/MPEG-4 ASP, MPEG-2, VC1, …) —
-        B20/B22, hardware via Quick Sync when available.
-
-        Desktop uses this path too (via hls.js): segments are individually
-        fetchable and range-served, so a browser that drops its connection
-        resumes instead of re-opening — which is what /api/media/transcode, an
-        unbounded unseekable pipe, cannot do.
+        """The player's HLS playlist: a VOD playlist over the whole file, starting at
+        ``start`` (s; with the video copied, the keyframe at or before it). Its segments
+        (``/api/media/hls/{token}/{name}``) are cut when asked for, so the line plays at
+        once wherever it is, and so does a seek (D-149). Video is stream-copied (iOS
+        decodes H.264/HEVC); ``venc=1`` re-encodes it to H.264 for codecs the browser
+        can't decode (XviD/MPEG-4 ASP, MPEG-2, VC1, …) — B20/B22, hardware via Quick
+        Sync when available. Audio is AAC.
 
         ``audio`` selects a specific audio stream (a:N); ``chan`` plays only one
         channel group (front/center/lfe/side/back/surround) via a ``pan`` filter
         — the same stream-selector options the transcode path takes (B17). Both
-        are part of the token, so each selection segments into its own dir.
+        are part of the token, so each selection is cut into its own dir.
         """
-        # A downloaded YouTube video segments like any local file (its state-dir
+        # A downloaded YouTube video plays like any local file (its state-dir
         # location is handed over directly); un-downloaded yt refs have no file
-        # to segment — the UI uses the official embed on iOS in that case.
+        # to cut — the UI uses the official embed on iOS in that case.
         yt_vid_hls = youtube_items.parse_ref(path)
         if yt_vid_hls is not None:
             p = yt_store.video_path(yt_vid_hls)
@@ -3866,132 +3834,153 @@ def create_app(settings: Settings | None = None,
             p = _resolve_any(path)
         if not p.is_file():
             raise HTTPException(status_code=404, detail=f"Not found: {path}")
-        token = _hls_token(p, venc, audio, chan)
-        d = _hls_root / token
-        playlist = d / "index.m3u8"
         hw = bool(venc) and _vaapi_h264_available()
         # Which audio stream the pan (if any) operates on; default a:0 — mirrors
         # the transcode endpoint so both paths resolve a selection the same way.
         aidx = audio if audio is not None else (0 if chan and chan != "whole" else None)
         pan = (await asyncio.to_thread(_live_pan_filter, p, aidx or 0, chan)
                if chan and chan != "whole" else None)
-
-        # Serialize the check→rebuild→register sequence: the registry write used
-        # to happen after an await, so two concurrent requests both passed the
-        # "not running" check and each launched ffmpeg into the same dir (C2).
-        async with _hls_lock:
-            _reap_hls()
-            proc = _hls_procs.get(token)
-            starting = token in _hls_procs and proc is None  # sentinel: mid-start
-            running = proc is not None and proc.returncode is None
-            # Reuse an existing transcode only if it's still running/starting OR
-            # it completed (playlist has EXT-X-ENDLIST). A merely-existing playlist
-            # may be a truncated crash leftover (C1) — rebuild it.
-            reusable = running or starting or (playlist.exists() and _hls_complete(playlist))
-            if not reusable:
-                _prune_hls()
-                shutil.rmtree(d, ignore_errors=True)
-                d.mkdir(parents=True, exist_ok=True)
-                _hls_procs[token] = None  # sentinel before the first await (C2)
-                cmd = ["ffmpeg", "-nostdin"]
-                if hw:
-                    cmd += ["-vaapi_device", _VAAPI_DEVICE]
-                cmd += ["-i", str(p)]
-                if aidx is not None:
-                    # Both selectors are optional (trailing `?`): a source with no
-                    # audio — or a stale selection pointing past the streams it
-                    # has — segments as video-only instead of failing the whole
-                    # transcode, which used to surface as a bare timeout.
-                    cmd += ["-map", "0:v:0?", "-map", f"0:a:{aidx}?"]
-                if venc:
-                    cmd += (["-vf", "format=nv12,hwupload", "-c:v", "h264_vaapi", "-qp", "24"]
-                            if hw else ["-c:v", "libx264", "-preset", "veryfast", "-crf", "23"])
-                else:
-                    cmd += ["-c:v", "copy"]
-                if pan:
-                    cmd += ["-filter:a", pan]
-                cmd += ["-c:a", "aac", "-b:a", "192k"]
-                if not pan:  # the pan filter already sets the output layout
-                    cmd += ["-ac", "2"]
-                cmd += [
-                    "-f", "hls", "-hls_time", "6", "-hls_list_size", "0",
-                    "-hls_playlist_type", "event", "-hls_flags", "independent_segments",
-                    "-hls_segment_type", "fmp4", "-hls_fmp4_init_filename", "init.mp4",
-                    "-hls_segment_filename", str(d / "seg%05d.m4s"),
-                    str(playlist),
-                ]
-                # Keep stderr: when ffmpeg refuses the command it is the only
-                # record of why, and the fail-fast branch below reports it.
-                try:
-                    with open(d / "ffmpeg.log", "wb") as log:
-                        _hls_procs[token] = await asyncio.create_subprocess_exec(
-                            *cmd, stdout=asyncio.subprocess.DEVNULL, stderr=log,
-                        )
-                except BaseException:
-                    # No ffmpeg started (none installed, no file handles, a full state
-                    # dir): drop the sentinel, or every later request waits it out (504).
-                    _hls_procs.pop(token, None)
-                    raise
-
-        def _ready() -> bool:
-            return playlist.exists() and any(d.glob("seg*.m4s"))
-
-        deadline = time.monotonic() + _HLS_START_TIMEOUT
-        while True:
-            if _ready():
-                break
-            # Fail fast: ffmpeg exiting before it wrote a playlist means the
-            # command was rejected outright (unreadable source, a selection it
-            # can't satisfy). Nothing will appear later, so don't sit out the
-            # whole timeout — that turned an instant error into a 120s stall.
-            pr = _hls_procs.get(token)
-            if pr is not None and pr.returncode is not None:
-                if _ready():
-                    break  # it finished between the two checks
-                why = _hls_error(d)
-                raise HTTPException(
-                    status_code=502,
-                    detail=f"HLS transcode failed to start (ffmpeg exited "
-                           f"{pr.returncode})." + (f" {why}" if why else ""),
-                )
-            if time.monotonic() >= deadline:
-                break
-            await asyncio.sleep(_HLS_START_POLL)
-        if not _ready():
-            raise HTTPException(
-                status_code=504,
-                detail=f"HLS transcode did not start within {_HLS_START_TIMEOUT:.0f}s.",
-            )
-
-        _touch_hls(d)  # keep an actively-watched session from being pruned (C4)
-        base = f"/api/media/hls/{token}/"
-        lines = []
-        for line in playlist.read_text(encoding="utf-8").splitlines():
-            if line.startswith("#EXT-X-MAP:"):
-                line = line.replace('URI="init.mp4"', f'URI="{base}init.mp4"')
-            elif _HLS_FILE_RE.match(line):
-                line = base + line
-            lines.append(line)
+        try:
+            probed = await asyncio.to_thread(hls_segments.probe, p, aidx)
+            plan = await asyncio.to_thread(hls_segments.plan, p, probed, start=start,
+                                           venc=int(bool(venc)), hw=hw, pan=pan,
+                                           cuts=start_cuts)
+        except (hls_segments.SegmentError, RuntimeError) as exc:
+            raise HTTPException(status_code=502, detail=f"Can't stream this file: {exc}")
+        token = _hls_token(p, venc, audio, chan, plan.start)
+        d = _hls_root / token
+        if _hls_plan(token) != plan:
+            await asyncio.to_thread(_prune_hls)
+            d.mkdir(parents=True, exist_ok=True)
+            (d / "plan.json").write_text(plan.to_json(), encoding="utf-8")
+            _hls_plans[token] = plan
+        _touch_hls(d)
         return Response(
-            content="\n".join(lines) + "\n",
+            content=hls_segments.playlist(plan, f"/api/media/hls/{token}/"),
             media_type="application/vnd.apple.mpegurl",
             headers={"Cache-Control": "no-store"},
         )
 
-    @app.get("/api/media/hls/{token}/{name}")
-    async def hls_file(token: str, name: str) -> FileResponse:
-        if not re.fullmatch(r"[0-9a-f]{16}", token) or not _HLS_FILE_RE.match(name):
-            raise HTTPException(status_code=404, detail="Not found")
+    async def _hls_cut(token: str, plan: hls_segments.Plan, j: int) -> Path:
+        """Segment ``j`` on disk (and init.mp4 with the first one), cut once however
+        many ask for it at the same time. SegmentError when it can't be."""
         d = _hls_root / token
-        f = d / name
-        for _ in range(50):  # a segment may be requested just before ffmpeg flushes it
-            if f.is_file():
-                break
-            await asyncio.sleep(0.1)
-        if not f.is_file():
-            raise HTTPException(status_code=404, detail="Segment not ready")
-        _touch_hls(d)  # mark the session active so _prune_hls leaves it alone (C4)
-        return FileResponse(f, media_type="video/mp4")
+        seg = d / f"{j:05d}.m4s"
+        if seg.is_file() and (d / hls_segments.INIT).is_file():
+            return seg
+        key = (token, j)
+        running = _hls_cutting.get(key)
+        if running is not None:
+            await asyncio.shield(running)
+            return seg
+        fut: asyncio.Future = asyncio.get_running_loop().create_future()
+        _hls_cutting[key] = fut
+        try:
+            await _hls_cut_now(d, plan, j)
+            fut.set_result(None)
+        except BaseException as exc:
+            fut.set_exception(exc if isinstance(exc, Exception) else
+                              hls_segments.SegmentError("The cut was stopped."))
+            fut.exception()  # retrieved: nobody else may be waiting
+            raise
+        finally:
+            _hls_cutting.pop(key, None)
+        return seg
+
+    async def _hls_cut_now(d: Path, plan: hls_segments.Plan, j: int) -> None:
+        try:
+            c0, c1 = await asyncio.to_thread(hls_segments.cut_points, plan, start_cuts, j)
+        except RuntimeError as exc:
+            raise hls_segments.SegmentError(str(exc)) from exc
+        seg = d / f"{j:05d}.m4s"
+        d.mkdir(parents=True, exist_ok=True)
+        if c1 is not None and c1 <= c0:
+            # Both ends in one GOP: the GOP plays in the next segment, which also
+            # gives the init segment when this one was to.
+            if not (d / hls_segments.INIT).is_file():
+                await _hls_cut(d.name, plan, j + 1)
+            seg.write_bytes(b"")
+            return
+        raw = d / f"{j:05d}.cut"
+        cmd = hls_segments.segment_command(plan, c0, c1, _VAAPI_DEVICE)
+        async with _hls_slots:
+            with open(raw, "wb") as out:
+                proc = await asyncio.create_subprocess_exec(
+                    *cmd, stdout=out, stderr=asyncio.subprocess.PIPE)
+                _start_procs.add(proc)
+                try:
+                    _, err = await asyncio.wait_for(proc.communicate(),
+                                                    _HLS_SEGMENT_TIMEOUT)
+                except asyncio.TimeoutError:
+                    raise hls_segments.SegmentError(
+                        f"The segment took over {_HLS_SEGMENT_TIMEOUT:.0f}s to cut.")
+                finally:
+                    if proc.returncode is None:
+                        with contextlib.suppress(ProcessLookupError):
+                            proc.kill()
+                        await asyncio.shield(proc.wait())
+                    _start_procs.discard(proc)
+        if proc.returncode != 0:
+            raw.unlink(missing_ok=True)
+            lines = [ln.strip() for ln in (err or b"").decode("utf-8", "replace").splitlines()
+                     if ln.strip()]
+            raise hls_segments.SegmentError(
+                f"ffmpeg exited {proc.returncode}." + (f" {lines[-1][:300]}" if lines else ""))
+        await asyncio.to_thread(_hls_split, d, raw, seg)
+
+    def _hls_split(d: Path, raw: Path, seg: Path) -> None:
+        """ffmpeg's whole fMP4 → init.mp4 (kept once) and the segment's fragments."""
+        try:
+            with open(raw, "rb") as f:
+                at = hls_segments.first_fragment(f)
+                init = d / hls_segments.INIT
+                if not init.is_file():
+                    f.seek(0)
+                    tmp = init.with_suffix(".tmp")
+                    tmp.write_bytes(f.read(at))
+                    tmp.replace(init)
+                f.seek(at)
+                tmp = seg.with_suffix(".tmp")
+                with open(tmp, "wb") as out:
+                    shutil.copyfileobj(f, out, 1 << 20)
+                tmp.replace(seg)
+        finally:
+            raw.unlink(missing_ok=True)
+
+    def _hls_prefetch(token: str, plan: hls_segments.Plan, j: int) -> None:
+        """Cut the next segments while this one plays, so they are there when asked."""
+        last = len(plan.bounds()) - 2
+        for k in range(j + 1, min(j + hls_segments.PREFETCH, last) + 1):
+            if (token, k) in _hls_cutting or (_hls_root / token / f"{k:05d}.m4s").is_file():
+                continue
+            task = asyncio.create_task(_hls_cut(token, plan, k))
+            _hls_tasks.add(task)
+            task.add_done_callback(_hls_tasks.discard)
+            task.add_done_callback(lambda t: t.cancelled() or t.exception())
+
+    @app.get("/api/media/hls/{token}/{name}")
+    async def hls_file(token: str, name: str) -> Response:
+        """A playlist's init segment or segment ``NNNNN.m4s``, cut when first asked for."""
+        plan = _hls_plan(token) if re.fullmatch(r"[0-9a-f]{16}", token) else None
+        if plan is None:
+            raise HTTPException(status_code=404, detail="Not found")
+        if name == hls_segments.INIT:
+            j = hls_segments.segment_index(
+                plan, f"{start_links.start_index(plan.bounds(), plan.start):05d}.m4s") or 0
+        else:
+            j = hls_segments.segment_index(plan, name)
+            if j is None:
+                raise HTTPException(status_code=404, detail="Not found")
+        try:
+            seg = await _hls_cut(token, plan, j)
+        except hls_segments.SegmentError as exc:
+            raise HTTPException(status_code=502, detail=f"Couldn't cut this segment: {exc}")
+        d = _hls_root / token
+        _touch_hls(d)  # mark the stream active so _prune_hls leaves it alone (C4)
+        if name != hls_segments.INIT:
+            _hls_prefetch(token, plan, j)
+        return FileResponse(d / name if name == hls_segments.INIT else seg,
+                            media_type="video/mp4")
 
     # --- clipping & jobs -------------------------------------------------------
 

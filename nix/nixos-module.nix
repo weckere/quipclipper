@@ -1056,9 +1056,9 @@ in
             proxy_read_timeout 300s;
           '';
         };
-        # HLS playlist — the first request blocks while ffmpeg produces the
-        # opening segment, which a software re-encode of a long source can drag
-        # out (see _HLS_START_TIMEOUT). Longest-prefix wins over /api/media
+        # HLS — a segment request blocks while ffmpeg cuts it, which a software
+        # re-encode of a high-resolution source can drag out (see
+        # _HLS_SEGMENT_TIMEOUT). Longest-prefix wins over /api/media
         # above, whose 60s default would otherwise cut in first and turn the
         # app's clean 504 into a gateway timeout.
         locations."/api/media/hls" = {

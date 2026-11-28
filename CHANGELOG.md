@@ -86,6 +86,12 @@ Every commit on `dev` that changes behaviour adds a line under **Unreleased**;
 
 ### Changed
 
+- **Opening a line in a file the browser can't play as it is now plays at the line within a
+  second or two**, wherever it is in the file, on the desktop and on iOS, and so does every
+  seek. Such files (AC3/E-AC3/DTS audio, video that needs re-encoding, any video on iOS) play
+  over HLS, which used to be transcoded from 0:00: a line 43 minutes in waited over a minute.
+  `GET /api/media/hls` now answers a playlist of the whole file at once, starting at its new
+  `start=`, and cuts each segment when the player asks for it.
 - **New icon:** the scissors' finger loops are now a pair of quotation marks, in the browser tab
   icon and beside the name in the header.
 - **The name is written QuipClipper** in the web app (page title, header, update notices), the
