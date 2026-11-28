@@ -343,10 +343,18 @@ Opening a file opens its workspace.
   then holds playback, so **▶** and **Loop selection** play just that line, with Before /
   After, and Make clip cuts it. A hit from a folder or library search opens its file with
   the line selected the same way.
-- **Machine transcript** (where the server has whisper.cpp): a slim row above the script,
-  about a line tall: **auto Machine transcript**, the state in a few words ("14 lines",
-  "none yet") and a running job's progress with **Cancel**. Click it (or press Enter) to
-  open the rest, Esc to close it; each browser remembers which. **Fill gaps** transcribes
+- **Machine transcript** (where the server has whisper.cpp): a row above the script that
+  starts open: **auto Machine transcript**, the state in a few words ("14 lines",
+  "none yet"), a running job's percent and time left with **Cancel**, and below them its
+  buttons. Click the title (or press Esc in the row) to fold it to one slim line; a browser
+  where you folded it remembers that, and a click opens it again. While a transcription
+  runs, the open row shows a progress bar with how much is heard ("12:34 of 54:04"), the
+  percent and, once it has run a little while, an estimate of the time left; one waiting
+  behind another transcription says so instead. Open the file in another tab, or reload
+  the page, and the row finds the running job on the server and follows it. If the server
+  can't be reached, the row says so and keeps asking; if the server restarted (which
+  stops a transcription), it says that, frees the buttons, and what was transcribed stays:
+  the same button carries on from there. **Fill gaps** transcribes
   every stretch between subtitle lines (a song the subtitles skip); on a file with no
   subtitles it's **Transcribe file**. **Transcribe selection** on the waveform transcribes
   the stretch you selected, again if it was done before, for a second go with **Model**

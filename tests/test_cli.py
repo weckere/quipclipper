@@ -488,3 +488,12 @@ def test_fmt_job_lists_the_metadata_files_written(capsys):
               "result": {"status": "ok", "id": "dQw4w9WgXcQ", "written": ["V.nfo", "V-thumb.jpg"]}})
     out = capsys.readouterr().out.splitlines()
     assert out == ["j1  done  metadata: V.mp4", "  progress: ok", "  wrote V.nfo", "  wrote V-thumb.jpg"]
+
+
+def test_fmt_job_gives_a_transcriptions_percent_and_time_left(capsys):
+    from quipclipper.cli import _fmt_job
+    _fmt_job({"id": "j2", "status": "running", "label": "Transcribe the whole file of a.mkv",
+              "progress": "13:30 of 54:00 transcribed", "progress_done": 810.0,
+              "progress_total": 3240.0, "progress_left": 1500.0})
+    out = capsys.readouterr().out.splitlines()
+    assert out[1] == "  progress: 13:30 of 54:00 transcribed (25%, about 25 min left)"

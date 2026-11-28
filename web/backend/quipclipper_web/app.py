@@ -779,6 +779,21 @@ def create_app(settings: Settings | None = None,
                 del active_stt[k]
         return stt_jobs.get(active_stt.get(key, ""))
 
+    def _stt_job_for(p: Path):
+        """The queued or running transcription of this one file (POST /api/items/transcribe),
+        if any: a page opening the file follows it, whoever started it. The newest wins."""
+        found = None
+        for k, jid in list(active_stt.items()):
+            try:
+                target = json.loads(k)[0]
+            except (ValueError, IndexError, TypeError):
+                continue
+            j = stt_jobs.get(jid)
+            if (target == str(p) and j is not None and j.status.value in ("queued", "running")
+                    and (found is None or j.created > found.created)):
+                found = j
+        return found
+
     def _has_machine(p: Path, siblings: list[Path] | None = None,
                      stored: dict[str, stt.Stamp] | None = None) -> bool:
         """Cheap: ``p`` has a current machine transcript (not one of the file it
@@ -1387,7 +1402,9 @@ def create_app(settings: Settings | None = None,
     def _transcript_info(p: Path) -> dict:
         """What /api/items says about a file's transcript, for the workspace card."""
         t = transcripts.load(p)
+        running = _stt_job_for(p)
         return {
+            **({"job": running.id} if running is not None else {}),
             "stored": t.summary() if t else None,
             "library": [x.name for x in stt.find_machine_sidecars(p)],
             "writable": os.access(p.parent, os.W_OK),
@@ -2798,6 +2815,7 @@ def create_app(settings: Settings | None = None,
 
         def progress(done: float, total: float) -> None:
             job.progress = f"{prefix}{_clock(done)} of {_clock(total)} transcribed"
+            job.report(done, total)
 
         t = None
         try:
@@ -3037,6 +3055,7 @@ def create_app(settings: Settings | None = None,
             def run_job(job) -> list[Path]:
                 def progress(heard: float, total: float) -> None:
                     job.progress = f"{_clock(heard)} of {_clock(total)} transcribed"
+                    job.report(heard, total)
 
                 with contextlib.suppress(stt.Cancelled):
                     job.result = stt.transcribe_file(
@@ -3128,6 +3147,8 @@ def create_app(settings: Settings | None = None,
                         if job.cancel_requested:
                             break
                         job.progress = f"{i}/{len(todo)} files: checking {v.name}"
+                        job.progress_files = [i, len(todo)]
+                        job.progress_done = job.progress_total = job.progress_left = None
                         one = {"name": v.name, "path": str(v), "new_lines": 0}
                         v = inside(v)  # keyed and checked as the file itself (a link may lead out)
                         if v is None:

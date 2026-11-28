@@ -220,16 +220,20 @@ const sttHasLines = (t) => !!t && ((t.stored && t.stored.lines > 0) || (t.librar
 const formatTimeWhole = String, plural = (n, w) => `${n} ${w}s`, qp = (p) => `?path=${p}`;
 const sttJobs = new Map(), announced = [], timers = [];
 let sttFollowing = null, sttTimer = null, currentItem = null, jobAnswer = null, apiAnswer = null;
-const STT_POLL_TRIES = 6;
+const STT_POLL_TRIES = 3, STT_POLL_SLOW = 15000;
+const document = { hidden: false };
 function fillModelSelect() {}
 function announce(m) { announced.push(m); }
-function setTimeout(fn) { timers.push(fn); return timers.length; }
+const delays = [];
+function setTimeout(fn, ms) { timers.push(fn); delays.push(ms); return timers.length; }
 function clearTimeout() {}
 async function getJSON() { if (jobAnswer instanceof Error) throw jobAnswer; return jobAnswer; }
 async function apiFetch() { return apiAnswer; }
 const jobActive = (j) => j.status === "running" || j.status === "queued";
-async function refreshStt() {}
-eval(["sttHere", "sttUnfollow", "sttSay", "sttStatus", "renderSttBar", "followSttJob", "sttAction"].map(grab).join("\n"));
+const refreshed = [];
+async function refreshStt(p) { refreshed.push(p); }
+eval(["sttHere", "sttUnfollow", "sttSay", "sttStatus", "sttLeft", "sttPace", "sttProgressWords",
+      "sttShowProgress", "renderSttBar", "followSttJob", "sttAction"].map(grab).join("\n"));
 const T = { stored: { covered: 60, models: ["small.en"], lines: 12 }, library: [], writable: false };
 const out = {};
 (async () => {
@@ -259,20 +263,45 @@ const out = {};
   currentItem = { path: "c" };
   $("stt-copy").disabled = true;
   out.staleIgnored = (await late) === null && $("stt-copy").disabled && $("stt-job-text").textContent === "mine";
-  timers.length = 0;
+  // An unreachable server (a restart under the job) is never a dead end: the poll keeps
+  // asking, slowly after a few misses, and says so; an answer brings the progress back.
+  currentItem = { path: "z" };
+  timers.length = delays.length = 0;
   jobAnswer = Object.assign(new Error("down"), { status: 502 });
   followSttJob("jobZ", "z");
   let ticks = 0;
   while (timers.length && ticks < 50) { await timers.shift()(); ticks++; }
-  out.pollGivesUp = ticks === STT_POLL_TRIES && sttFollowing === null;
-  // A job gone (404) takes its progress away, in the body too.
-  currentItem = { path: "y" };
+  out.pollKeepsTrying = ticks === 50 && sttFollowing && sttFollowing.jobId === "jobZ"
+    && delays.at(-1) === STT_POLL_SLOW && $("stt-msg").textContent === "Can't reach the server; still trying…";
+  jobAnswer = { status: "running", progress: "13:30 of 54:00 transcribed", progress_done: 810,
+                progress_total: 3240, progress_left: 1500 };
+  await timers.shift()();
+  out.progressInBody = !$("stt-progress").hidden && $("stt-progress-bar").value === 810
+    && $("stt-progress-bar").max === 3240
+    && $("stt-progress-text").textContent === "810 of 3240 · 25% · about 25 min left"
+    && $("stt-job-text").textContent === "25% · about 25 min left"
+    && delays.at(-1) === 1500;
+  jobAnswer = { status: "queued" };
+  await timers.shift()();
+  out.queuedIsDistinct = $("stt-progress").hidden
+    && $("stt-msg").textContent === "Waiting for another transcription to finish…";
+  // A job the server no longer has (it restarted) says so, frees the buttons and reloads.
   timers.length = 0;
   jobAnswer = Object.assign(new Error("gone"), { status: 404 });
-  followSttJob("jobY", "y");
+  $("stt-bar").dataset.hasSubs = "";
+  followSttJob("jobZ", "z");
   out.progressShown = !$("stt-msg").hidden && $("stt-msg").textContent.startsWith("Transcribing");
   while (timers.length) await timers.shift()();
-  out.goneCleared = $("stt-job").hidden && $("stt-msg").hidden;
+  out.goneSaid = $("stt-msg").textContent.includes("restarted") && $("stt-msg").textContent.includes("Transcribe file carries on")
+    && $("stt-cancel").hidden && !$("stt-file").disabled && !$("stt-gaps").disabled
+    && !sttJobs.has("z") && sttFollowing === null && refreshed.at(-1) === "z" && $("stt-progress").hidden;
+  // A file whose job the server runs (another tab, before a reload) picks it up on open.
+  currentItem = { path: "s" };
+  timers.length = 0;
+  renderSttBar({ ...T, job: "jobS" }, "s", false);
+  out.pickedUpFromServer = sttFollowing && sttFollowing.jobId === "jobS" && sttJobs.get("s") === "jobS"
+    && $("stt-file").disabled && !$("stt-cancel").hidden;
+  sttUnfollow();
   // FE-8a: a click opens the bar, and a server without whisper offers nothing to transcribe.
   out.tipSaysOpen = $("stt-tip-do").textContent.startsWith("Click to open: transcribe");
   avail = false;
@@ -291,7 +320,7 @@ def test_the_transcript_bar_in_node(tmp_path):
     run = subprocess.run([NODE, str(script), str(FRONTEND / "app.js")], capture_output=True, text=True, timeout=30)
     assert run.returncode == 0, run.stderr
     result = json.loads(run.stdout)
-    assert result == {k: True for k in result} and len(result) == 11, result
+    assert result == {k: True for k in result} and len(result) == 14, result
 
 
 def _html() -> str:
@@ -304,10 +333,11 @@ def test_the_transcript_bar_is_one_slim_row_until_opened():
     bar = html[html.index('id="stt-bar"'):html.index("<!-- The dialogue cues. -->")]
     head = bar[bar.index('class="stt-head"'):bar.index('id="stt-body"')]
     # The slim row: a disclosure button, the state in a few words, and a job's progress or
-    # the last message with Cancel. Everything else is in the body, closed by default.
-    assert re.search(r'<button[^>]*id="stt-toggle"[^>]*aria-expanded="false"[^>]*aria-controls="stt-body"', head)
+    # the last message with Cancel. Everything else is in the body, open by default (wiz,
+    # 2026-11-27: the transcribe button shows without a click).
+    assert re.search(r'<button[^>]*id="stt-toggle"[^>]*aria-expanded="true"[^>]*aria-controls="stt-body"', head)
     assert 'id="stt-summary"' in head and 'id="stt-job"' in head and 'id="stt-cancel"' in head
-    assert re.search(r'id="stt-body"[^>]*hidden', bar)
+    assert re.search(r'id="stt-body" class="stt-body">', bar)
     body = bar[bar.index('id="stt-body"'):]
     for control in ("stt-gaps", "stt-file", "stt-model", "stt-copy", "stt-uncopy", "stt-export",
                     "stt-clear", "stt-readonly", "stt-detail"):
@@ -329,8 +359,9 @@ def test_the_transcript_bar_opens_closes_and_is_remembered():
     set_open = _function("sttSetOpen")
     assert '$("stt-body").hidden = !open' in set_open
     assert 'setAttribute("aria-expanded", String(open))' in set_open
-    assert "writePref(STT_OPEN_KEY" in set_open  # localStorage, inside writePref's try/catch
-    assert 'sttSetOpen(readPref(STT_OPEN_KEY) === "1", false)' in js
+    # localStorage, inside writePref's try/catch: only a fold is remembered, open is the default
+    assert 'writePref(STT_OPEN_KEY, open ? null : "0")' in set_open
+    assert 'sttSetOpen(readPref(STT_OPEN_KEY) !== "0", false)' in js
     assert '$("stt-toggle").onclick = () => sttSetOpen($("stt-body").hidden)' in js
     esc = js[js.index('$("stt-bar").addEventListener("keydown"'):]
     esc = esc[:esc.index("});")]
@@ -483,3 +514,25 @@ def test_the_export_link_lines_up_with_the_buttons_beside_it():
     css = (FRONTEND / "styles.css").read_text()
     assert re.search(r"\.stt-actions \.reindex-link \{[^}]*display: inline-flex;[^}]*"
                      r"align-items: center;", css)
+
+
+def test_a_running_transcription_shows_a_meter_with_words_in_the_body():
+    html = _html()
+    body = html[html.index('id="stt-body"'):html.index("<!-- The dialogue cues. -->")]
+    box = re.search(r'<div id="stt-progress" class="stt-progress" hidden>(.*?)</div>', body, re.S)
+    assert box, "the meter is in the open body, not the slim row"
+    assert re.search(r'<progress id="stt-progress-bar"[^>]*aria-label="Transcription progress"'
+                     r'[^>]*aria-describedby="stt-progress-text"', box.group(1))
+    assert 'id="stt-progress-text"' in box.group(1)
+    # The Jobs list shows the same numbers for a transcription.
+    jobs = _function("renderJobsList")
+    assert 'class="job-progress"' in jobs and "sttPace(j)" in jobs
+
+
+def test_disabled_transcript_actions_still_look_like_buttons():
+    css = (FRONTEND / "styles.css").read_text()
+    m = re.search(r"\.stt-actions \.reindex-link:disabled,\s*\.stt-actions #stt-gaps:disabled, "
+                  r"\.stt-actions #stt-file:disabled \{([^}]*)\}", css)
+    assert m, "a disabled state of its own"
+    assert "border-style: dashed" in m.group(1) and "background: transparent" in m.group(1)
+    assert "cursor: not-allowed" in m.group(1)

@@ -536,7 +536,7 @@
               <div id="stt-bar" class="stt-bar" hidden>
                 <div class="stt-head">
                   <span class="tip-wrap">
-                    <button type="button" id="stt-toggle" class="stt-toggle" aria-expanded="false" aria-controls="stt-body" aria-describedby="stt-tip" data-notitle="the visible tooltip #stt-tip is its hover text"><span class="auto-chip">auto</span> <span class="stt-title">Machine transcript</span><span class="stt-caret" aria-hidden="true"></span></button>
+                    <button type="button" id="stt-toggle" class="stt-toggle" aria-expanded="true" aria-controls="stt-body" aria-describedby="stt-tip" data-notitle="the visible tooltip #stt-tip is its hover text"><span class="auto-chip">auto</span> <span class="stt-title">Machine transcript</span><span class="stt-caret" aria-hidden="true"></span></button>
                     <span id="stt-tip" class="tip tip-below" role="tooltip">Lines whisper heard in this file that the subtitles leave out (a song, say), marked auto in the script and in search. They can be wrong. <span id="stt-tip-do">Click to open: transcribe, copy to the library, export or delete them.</span></span>
                   </span>
                   <span id="stt-summary" class="stt-summary muted"></span>
@@ -544,9 +544,13 @@
                        is its own item beside it, never cut off. -->
                   <span id="stt-job" class="stt-job" hidden><span id="stt-job-text" class="stt-job-text" role="status"></span><button type="button" id="stt-cancel" data-action="job.cancel" class="reindex-link" title="Stop this transcription; what it has done so far is kept">Cancel</button></span>
                 </div>
-                <div id="stt-body" class="stt-body" hidden>
+                <div id="stt-body" class="stt-body">
                   <p id="stt-detail" class="stt-detail muted"></p>
                   <p id="stt-msg" class="stt-msg" hidden></p>
+                  <div id="stt-progress" class="stt-progress" hidden>
+                    <progress id="stt-progress-bar" max="1" value="0" aria-label="Transcription progress" aria-describedby="stt-progress-text"></progress>
+                    <span id="stt-progress-text" class="stt-progress-text"></span>
+                  </div>
                   <div class="stt-actions">
                     <button type="button" id="stt-gaps" data-action="item.transcribe" class="reindex-link" title="Transcribe every stretch of 4 s or more between the subtitle lines (songs, lines the subtitles skip) with whisper. It runs in the background at low priority and can take a few minutes.">Fill gaps</button>
                     <button type="button" id="stt-file" data-action="item.transcribe" class="reindex-link" title="Transcribe the whole file with whisper, so its dialogue can be searched. It runs in the background at low priority: an hour of audio can take half an hour or more.">Transcribe file</button>

@@ -43,6 +43,17 @@ class Job:
     # A long job (e.g. folder subtitle backfill) can publish a progress string
     # ("12/263 …") and honour a cooperative cancel by checking cancel_requested.
     progress: str | None = None
+    # A job that knows how far it is in numbers (a transcription: seconds of audio heard of
+    # how many) says so in these too, through :meth:`report`; ``progress_left`` is its
+    # estimate of the seconds still to go, once it has enough to go on. ``progress_files``
+    # is ``[i, n]`` for a job over several files (a folder transcription): the numbers
+    # above are then the i-th file's.
+    progress_done: float | None = None
+    progress_total: float | None = None
+    progress_left: float | None = None
+    progress_files: list[int] | None = None
+    # Where the estimate is measured from: (wall time, done) at this total's first report.
+    _rate_from: tuple[float, float] | None = field(default=None, repr=False)
     cancel_requested: bool = False
     # Whether the job polls cancel_requested at all: one that doesn't (a clip cut)
     # runs to the end, so asking it to stop would only mislabel its result.
@@ -58,6 +69,24 @@ class Job:
     cleanup: Callable[[], None] | None = field(default=None, repr=False)
     _cleaned: bool = field(default=False, repr=False)
 
+    # The estimate waits for this much work and wall time since its baseline, so the first
+    # chunk's start-up (loading a model, decoding) doesn't swing it wildly.
+    ETA_MIN_WALL = 20.0
+
+    def report(self, done: float, total: float, *, now: float | None = None) -> None:
+        """Set the numeric progress (and the time-left estimate, from the pace since this
+        total was first reported: a new total, such as the next file of a folder, starts
+        the estimate afresh)."""
+        now = time.time() if now is None else now
+        if self._rate_from is None or self.progress_total != total or done < self._rate_from[1]:
+            self._rate_from = (now, done)
+            self.progress_left = None
+        self.progress_done, self.progress_total = done, total
+        t0, d0 = self._rate_from
+        wall, work = now - t0, done - d0
+        if work > 0 and wall >= self.ETA_MIN_WALL:
+            self.progress_left = round(max(total - done, 0.0) * wall / work, 1)
+
     def to_dict(self) -> dict[str, Any]:
         d: dict[str, Any] = {
             "id": self.id,
@@ -67,6 +96,13 @@ class Job:
         }
         if self.progress is not None:
             d["progress"] = self.progress
+        if self.progress_total is not None:
+            d["progress_done"] = round(self.progress_done or 0.0, 1)
+            d["progress_total"] = round(self.progress_total, 1)
+            if self.progress_left is not None and self.status == Status.running:
+                d["progress_left"] = self.progress_left
+        if self.progress_files is not None:
+            d["progress_files"] = list(self.progress_files)
         if self.started is not None:
             d["started"] = self.started
         if self.finished is not None:

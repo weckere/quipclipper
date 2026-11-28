@@ -382,10 +382,25 @@ def _fmt_matches(data: dict) -> None:
         typer.echo(f"      {AUTO_MARK if m.get('machine') else ''}{m.get('text', '')}")
 
 
+def _job_pace(job: dict) -> str:
+    """A transcription's numbers in words: "25%, about 25 min left" ("" without numbers)."""
+    total, done = job.get("progress_total"), job.get("progress_done") or 0
+    if not total:
+        return ""
+    parts = [f"{min(100, int(100 * done // total))}%"]
+    if job.get("progress_files"):
+        parts.insert(0, "file {} of {}".format(*job["progress_files"]))
+    left = job.get("progress_left")
+    if isinstance(left, (int, float)):
+        parts.append("under 2 min left" if left < 90 else f"about {round(left / 60)} min left")
+    return ", ".join(parts)
+
+
 def _fmt_job(job: dict) -> None:
     typer.echo(f"{job.get('id')}  {job.get('status')}  {job.get('label', '')}")
     if job.get("progress"):
-        typer.echo(f"  progress: {job['progress']}")
+        pace = _job_pace(job)
+        typer.echo(f"  progress: {job['progress']}" + (f" ({pace})" if pace else ""))
     for f in job.get("files") or []:
         typer.echo(f"  file: {f.get('name')} ({human_size(f.get('size', 0))})")
     for s in job.get("saved") or []:

@@ -13,6 +13,16 @@ Every commit on `dev` that changes behaviour adds a line under **Unreleased**;
 
 ### Fixed
 
+- **A transcription's progress can be followed, and a server restart is no dead end.** The
+  Machine transcript row shows a running job's progress bar, how much is heard, the percent
+  and an estimate of the time left, and the Jobs list shows the same; transcription jobs
+  give `progress_done`, `progress_total`, `progress_left` and, for a folder,
+  `progress_files` (`GET /api/jobs/{id}`, `job.get`). When the server can't be reached the
+  row keeps asking and says so, instead of "Lost touch with the transcription"; when a
+  restart has ended the job it says so, frees the buttons and keeps what was transcribed.
+  A file opened in another tab or after a reload follows its running transcription
+  (`transcript.job` in `/api/items`). The row starts open (a browser that folds it
+  remembers), and its buttons look disabled while a transcription runs.
 - **Each search result has an Open in workspace button**, beside listen, ★ and ✂, at every
   width. Before, the only one sat in the preview panel, which phones don't show, so on a
   phone nothing on screen said a tap on the line opened it. On a narrow screen the result's

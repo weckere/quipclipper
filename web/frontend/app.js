@@ -1960,7 +1960,7 @@ function followFolderTranscribe(id, folder) {
     }
     if (jobActive(job)) {
       status.textContent = job.status === "queued" ? "Waiting for another transcription to finish…"
-        : `Transcribing at low priority: ${job.progress || "starting"}`;
+        : `Transcribing at low priority: ${job.progress || "starting"}` + (sttPace(job) ? ` · ${sttPace(job)}` : "");
       sttFolderTimer = setTimeout(tick, document.hidden ? 10000 : 3000);
       return;
     }
@@ -3179,7 +3179,8 @@ const STT_MODEL_KEY = "qc_stt_model";
 const sttJobs = new Map();  // path -> id of a transcription started from this page, still running
 let sttFollowing = null;    // { jobId, path } the bar is following
 let sttTimer = null;
-const STT_POLL_TRIES = 6;   // a job poll that fails this many times in a row stops asking
+const STT_POLL_TRIES = 3;   // after this many failed polls in a row: say so, and ask slowly
+const STT_POLL_SLOW = 15000;  // ms between polls while the server can't be reached
 
 /** Is `path` the file open in the item view? A request for another file must not write here. */
 const sttHere = (path) => !!currentItem && currentItem.path === path;
@@ -3193,10 +3194,11 @@ function sttUnfollow() {
 }
 
 /** Write the bar's status line: the slim row ellipsizes it (its hover text has it whole) and
- *  the open body says it in full, so a long error can always be read. "" clears both. */
-function sttSay(msg) {
+ *  the open body says it in full, so a long error can always be read. `brief` is what the
+ *  slim row says instead, when it says less (a running job's percent). "" clears both. */
+function sttSay(msg, brief = msg) {
   const text = $("stt-job-text"), full = $("stt-msg");
-  text.textContent = msg;
+  text.textContent = brief;
   text.title = msg;
   full.textContent = msg;
   full.hidden = !msg;
@@ -3207,6 +3209,40 @@ function sttStatus(msg) {
   $("stt-job").hidden = false;
   $("stt-cancel").hidden = !(sttFollowing && currentItem && sttFollowing.path === currentItem.path);
   sttSay(msg);
+}
+
+/** "about 20 min left" from a job's estimate in seconds. */
+function sttLeft(s) {
+  if (s < 90) return "under 2 min left";
+  if (s < 3600) return `about ${Math.round(s / 60)} min left`;
+  const h = Math.floor(s / 3600), m = Math.round((s % 3600) / 60);
+  return `about ${h} h ${m} min left`;
+}
+/** A transcription job's pace in words: "23% · about 20 min left" ("" before it has numbers;
+ *  the time left once the server has enough to go on). */
+function sttPace(job) {
+  const total = job && job.progress_total, done = (job && job.progress_done) || 0;
+  if (!(total > 0)) return "";
+  const pct = `${Math.min(100, Math.floor((100 * done) / total))}%`;
+  return job.progress_left != null ? `${pct} · ${sttLeft(job.progress_left)}` : pct;
+}
+/** All of it: "file 2 of 5 · 12:34 of 54:04 · 23% · about 20 min left". */
+function sttProgressWords(job) {
+  const parts = [];
+  if (job.progress_files) parts.push(`file ${job.progress_files[0]} of ${job.progress_files[1]}`);
+  if (job.progress_total > 0) {
+    parts.push(`${formatTimeWhole(job.progress_done || 0)} of ${formatTimeWhole(job.progress_total)}`, sttPace(job));
+  }
+  return parts.join(" · ");
+}
+/** The bar's progress meter and its words, for a running job with numbers; hidden otherwise. */
+function sttShowProgress(job) {
+  const box = $("stt-progress"), meter = $("stt-progress-bar");
+  box.hidden = !(job && job.status === "running" && job.progress_total > 0);
+  if (box.hidden) return;
+  meter.max = job.progress_total;
+  meter.value = Math.min(job.progress_done || 0, job.progress_total);
+  $("stt-progress-text").textContent = sttProgressWords(job);
 }
 
 const sttConfig = () => appConfig.transcribe || {};
@@ -3265,6 +3301,9 @@ function renderSttBar(t, path, hasSubs) {
   // The slim row says it in a few words; the open bar in full.
   $("stt-summary").textContent = brief.join(" · ");
   $("stt-detail").textContent = parts.join(" · ");
+  // A transcription the server is running for this file is followed whoever started it: this
+  // page before a reload, another tab, the CLI.
+  if (t.job) sttJobs.set(path, t.job);
   const running = sttJobs.get(path);
   $("stt-gaps").hidden = !avail || !hasSubs;
   $("stt-file").hidden = !avail || hasSubs;
@@ -3292,19 +3331,20 @@ function renderSttBar(t, path, hasSubs) {
   else if (!running && fresh) {
     $("stt-job").hidden = true;  // another file's status doesn't carry over
     sttSay("");
+    sttShowProgress(null);
   }
 }
 
-// The bar is one slim row unless opened (the toggle, or Enter on it); Esc or the toggle
-// closes it again. Each browser remembers which.
+// The bar starts open, so its buttons are in reach; the toggle (or Esc in it) folds it to one
+// slim row. A browser where it was folded remembers that ("0"); open is the default.
 const STT_OPEN_KEY = "qc_stt_open";
 function sttSetOpen(open, save = true) {
   $("stt-body").hidden = !open;
   $("stt-toggle").setAttribute("aria-expanded", String(open));
   $("stt-bar").classList.toggle("open", open);
-  if (save) writePref(STT_OPEN_KEY, open ? "1" : null);
+  if (save) writePref(STT_OPEN_KEY, open ? null : "0");
 }
-sttSetOpen(readPref(STT_OPEN_KEY) === "1", false);
+sttSetOpen(readPref(STT_OPEN_KEY) !== "0", false);
 $("stt-toggle").onclick = () => sttSetOpen($("stt-body").hidden);
 $("stt-bar").addEventListener("keydown", (e) => {
   if (e.key !== "Escape" || $("stt-body").hidden) return;
@@ -3366,7 +3406,8 @@ async function startTranscribe(extra, what) {
 }
 
 /** Follow a transcription job in the bar: progress, Cancel, and the script reloaded when it
- *  ends. Stops polling when the job ends (or is gone); one job is followed at a time. */
+ *  ends. One job is followed at a time. It never gives up on a server it can't reach (it asks
+ *  slowly and says so), and a job the server no longer has ends the follow with what's true. */
 function followSttJob(jobId, path) {
   clearTimeout(sttTimer);
   // This follow's own token: following again (the file opened anew) or unfollowing ends this
@@ -3376,12 +3417,23 @@ function followSttJob(jobId, path) {
   const box = $("stt-job"), cancel = $("stt-cancel");
   const here = () => sttHere(path);
   const enable = () => { for (const id of ["stt-gaps", "stt-file", "wf-transcribe"]) $(id).disabled = false; };
+  const ended = (msg, brief) => {  // the job is over, however: the bar is free again
+    sttJobs.delete(path);
+    sttFollowing = null;
+    announce(msg);
+    if (!here()) return;
+    sttSay(msg, brief);
+    sttShowProgress(null);
+    cancel.hidden = true;
+    enable();
+    refreshStt(path, { script: true });
+  };
   if (here()) {  // the bar shows the open file: another's job only polls
     box.hidden = false;
     cancel.hidden = false;
     cancel.disabled = false;
     for (const id of ["stt-gaps", "stt-file", "wf-transcribe"]) $(id).disabled = true;
-    sttSay("Transcribing in the background, at low priority…");
+    sttSay("Transcribing in the background, at low priority…", "Transcribing…");
     cancel.onclick = async () => {
       cancel.disabled = true;
       sttSay("Stopping…");
@@ -3396,45 +3448,41 @@ function followSttJob(jobId, path) {
       job = await getJSON(`/api/jobs/${encodeURIComponent(jobId)}`);
     } catch (err) {
       if (!mine()) return;
-      if (err.status === 404) {  // the server restarted, or the job was cleared
-        sttJobs.delete(path);
-        sttFollowing = null;
-        if (here()) { box.hidden = true; sttSay(""); enable(); }
+      if (err.status === 404) {
+        // Jobs live in the server's memory: a restart ends them. Each finished chunk of the
+        // file is saved as it's done (stt.run), so a run of the same kind carries on.
+        const again = $("stt-bar").dataset.hasSubs === "1" ? "Fill gaps" : "Transcribe file";
+        ended("The transcription stopped: the server no longer has it, most likely because it "
+          + `restarted. What it had transcribed is kept; ${again} carries on from there.`,
+          "Transcription stopped: the server restarted");
         return;
       }
-      // Unreachable for a while: stop asking. sttJobs keeps the job, so opening the file
-      // again follows it afresh.
-      if (++failures >= STT_POLL_TRIES) {
-        sttFollowing = null;
-        if (here()) sttSay("Lost touch with the transcription; open the file again to check on it.");
-        return;
+      // Unreachable (restarting, or the network): keep asking, slowly after a few misses.
+      if (++failures >= STT_POLL_TRIES && here()) {
+        sttShowProgress(null);
+        sttSay("Can't reach the server; still trying…");
       }
-      sttTimer = setTimeout(tick, 5000);
+      sttTimer = setTimeout(tick, failures >= STT_POLL_TRIES ? STT_POLL_SLOW : 5000);
       return;
     }
     if (!mine()) return;  // followed afresh, or unfollowed, while asking
     failures = 0;
     if (jobActive(job)) {
       if (here()) {
-        sttSay(job.status === "queued" ? "Waiting for another transcription to finish…"
-          : `Transcribing in the background, at low priority: ${job.progress || "starting"}…`);
+        const pace = sttPace(job);
+        if (job.status === "queued") sttSay("Waiting for another transcription to finish…");
+        else if (pace) sttSay("Transcribing in the background, at low priority.", pace);
+        else sttSay(`Transcribing in the background, at low priority: ${job.progress || "starting"}…`, "Transcribing…");
+        sttShowProgress(job);
       }
       sttTimer = setTimeout(tick, here() && !document.hidden ? 1500 : 5000);
       return;
     }
-    sttJobs.delete(path);
-    sttFollowing = null;
     const res = job.result || {};
-    const msg = job.status === "done"
+    ended(job.status === "done"
       ? (res.note || `Transcription done: ${plural(res.new_lines || 0, "new line")}, marked auto in the script and search.`)
       : job.status === "cancelled" ? "Transcription stopped; what it had done is kept."
-      : `Transcription failed: ${job.error || "unknown error"}`;
-    announce(msg);
-    if (!here()) return;
-    sttSay(msg);
-    cancel.hidden = true;
-    enable();
-    refreshStt(path, { script: true });
+      : `Transcription failed: ${job.error || "unknown error"}`);
   };
   sttTimer = setTimeout(tick, 600);
 }
@@ -7179,6 +7227,11 @@ function renderJobsList() {
     else if (j.status === "running") {
       const secs = j.started ? Math.round(Date.now() / 1000 - j.started) : 0;
       sub = `Working… ${secs}s` + (j.progress ? ` · ${escapeHtml(j.progress)}` : "");
+      // A transcription knows how far it is in numbers: a meter, the percent and time left.
+      if (j.progress_total > 0) {
+        sub = `<progress class="job-progress" max="${j.progress_total}" value="${Math.min(j.progress_done || 0, j.progress_total)}" aria-label="Progress"></progress>`
+          + `${sub} · ${escapeHtml(sttPace(j))}`;
+      }
     } else if (j.status === "done") {
       sub = (j.files || []).map((f) =>
         `<a class="job-file" data-action="job.download" href="/api/jobs/${encodeURIComponent(j.id)}/download/${encodeURIComponent(f.name)}" download title="Download this file"><span aria-hidden="true">⤓</span> ${escapeHtml(f.name)} (${fmtSize(f.size)})</a>`

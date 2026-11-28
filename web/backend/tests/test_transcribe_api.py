@@ -96,6 +96,9 @@ def test_transcribe_gaps_then_script_search_and_captions(env, song):
     assert job["result"]["mode"] == "gaps" and job["result"]["transcribed"] == [[1.5, 12.0]]
     assert job["result"]["new_lines"] >= 1
     assert "small.en" in job["label"]
+    # Progress in numbers as well as words: seconds heard of the seconds to hear.
+    assert job["progress_done"] == job["progress_total"] == 10.5
+    assert "progress_left" not in job  # an estimate only while it runs
 
     script = c.get("/api/items/subtitles", params={"path": str(song), "fmt": "json"}).json()
     assert script[0] == {"start": 0.5, "end": 1.5, "text": "Why won't she be mine?",
@@ -194,8 +197,14 @@ def test_a_running_transcription_cancels_and_a_repeat_joins_it(env, song, monkey
     while c.get(f"/api/jobs/{first}").json()["status"] != "running":
         assert time.monotonic() < deadline
         time.sleep(0.05)
+    # The file's page finds the job from the server (another tab, a reload), not only
+    # from the page that started it.
+    info = c.get("/api/items", params={"path": str(song)}).json()["transcript"]
+    assert info["job"] == first
+    assert c.get("/api/items/transcript", params={"path": str(song)}).json()["job"] == first
     assert c.delete(f"/api/jobs/{first}").json() == {"cancelling": first}
     assert _wait(c, first, timeout=20)["status"] == "cancelled"
+    assert "job" not in c.get("/api/items", params={"path": str(song)}).json()["transcript"]
     assert any(j["id"] == first for j in c.get("/api/jobs").json()["jobs"])
 
 

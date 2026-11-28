@@ -275,7 +275,7 @@ that run whisper answer 503 and `/api/health`'s `transcribe.available` is false.
 
 | Method | Path | Purpose |
 |---|---|---|
-| POST | `/api/items/transcribe` | Start transcribing (job): `{path, mode, start, end, model, audio, redo}`. `mode` is `range` (`start`..`end`, seconds), `gaps` (every stretch of 4 s or more between subtitle lines) or `file`; omitted, it is `range` when `start` is given, else `gaps`. `model` names one the server has (`/api/health`'s `transcribe.models`: `small.en`, the default, and `medium.en` when installed); never a path. Parts done before are skipped unless `redo`. Returns `{job_id}` (`existing: true` when the same request is already queued or running). The job's `progress` reads `"1:10 of 4:00 transcribed"`; `DELETE /api/jobs/{id}` stops it, keeping finished chunks. Its `result`: `{path, mode, model, transcribed: [[start, end]…], new_lines, transcript, note?}`. 422: a bad range (end before start, or past a week), a model the server lacks, or a YouTube/EPUB ref; 404: not a file; 503: transcription isn't set up. |
+| POST | `/api/items/transcribe` | Start transcribing (job): `{path, mode, start, end, model, audio, redo}`. `mode` is `range` (`start`..`end`, seconds), `gaps` (every stretch of 4 s or more between subtitle lines) or `file`; omitted, it is `range` when `start` is given, else `gaps`. `model` names one the server has (`/api/health`'s `transcribe.models`: `small.en`, the default, and `medium.en` when installed); never a path. Parts done before are skipped unless `redo`. Returns `{job_id}` (`existing: true` when the same request is already queued or running). The job's `progress` reads `"1:10 of 4:00 transcribed"`, with `progress_done`/`progress_total`/`progress_left` in seconds ([jobs](#clipping--jobs)); `DELETE /api/jobs/{id}` stops it, keeping finished chunks (3 minutes each; a server restart stops it the same way). Its `result`: `{path, mode, model, transcribed: [[start, end]…], new_lines, transcript, note?}`. 422: a bad range (end before start, or past a week), a model the server lacks, or a YouTube/EPUB ref; 404: not a file; 503: transcription isn't set up. |
 | GET | `/api/items/transcript?path=&fmt=&lines=&source=` | A file's machine transcript (json): `{path, stored, library, writable, sidecar_name, lines: [{start, end, text, source}]}`. `stored` is `{ranges, covered, lines, models, language, updated, engine}` or null; `library` names the copies next to the file. `fmt=srt` or `vtt` downloads the lines. By default `lines` holds the stored transcript and the library copies together; `lines=machine` gives only the stored lines no subtitle has (what Copy to library writes), `lines=all` the whole stored transcript, and then a `fmt=srt`/`vtt` with nothing to serve is a 404 (no transcript, or the subtitles have every line). `source=jellyfin`: `path` is as Jellyfin reports it, mapped as for [`POST /api/index/file`](#re-index-hooks) (503 while the map isn't derived yet). The Jellyfin plugin's subtitle provider reads these with its `transcripts.read` token. |
 | DELETE | `/api/items/transcript?path=` | Delete the stored transcript → `{deleted}` (a library copy stays). |
 | POST | `/api/items/transcript/library?path=` | Copy the machine lines (those no subtitle line has) next to the file as `<name>.<lang>.whisper.srt` → `{sidecar, lines}`. QuipClipper reads that file as machine lines, never as the file's subtitles; the captions then show them, and Jellyfin offers it as a subtitle track. 403 = a read-only folder (needs `writableMediaRoots`), 404 = no transcript, 409 = no line left that the subtitles don't already have. |
@@ -368,8 +368,9 @@ only where `transcribe.upload` is an object.
 The CLI's `transcribe.file FILE [--lang] [--model]` sends a file and waits; without a
 server it hears the file on this machine.
 
-`/api/items` adds `transcript: {stored, library, writable, sidecar_name}` for a library
-file. `/api/library/browse` lists an audio file with a machine transcript (stored or in the
+`/api/items` adds `transcript: {stored, library, writable, sidecar_name[, job]}` for a library
+file, `job` being the id of the queued or running `POST /api/items/transcribe` job for that
+file, whoever started it (also in `GET /api/items/transcript`). `/api/library/browse` lists an audio file with a machine transcript (stored or in the
 library) like one with a transcript beside it, and marks entries `has_transcript` (not for a
 transcript of the file a replaced one used to be).
 `/api/search/folder/index-status` adds `transcribed` (files with a machine transcript) and
@@ -578,8 +579,13 @@ asks; CLI `media.link`.
 | DELETE | `/api/jobs/{id}` | Cancel a queued job / prune a finished one → `{cancelled}`; a running job that can stop (folder subtitle backfill, a LeadStinger set, the clips backfill) → `{cancelling}`; any other running job (a clip cut) → 409, and it finishes. |
 | GET | `/api/jobs/{id}/download/{filename}` | Download a finished clip by name. |
 
-A job is `{id, status, label, created[, progress, started, finished, elapsed, files, result, error]}`
-where `status` is `queued|running|done|failed|cancelled`, `files` is
+A job is `{id, status, label, created[, progress, progress_done, progress_total, progress_left, progress_files, started, finished, elapsed, files, result, error]}`
+where `status` is `queued|running|done|failed|cancelled`; `progress` is a line of words, and a
+transcription also says it in numbers: `progress_done` of `progress_total` seconds heard,
+`progress_left` its estimate of the seconds to go (only while running, once it has run long
+enough to judge its pace), and for a folder transcription `progress_files: [i, n]`, the
+file it is on (the seconds are then that file's). Jobs live in the server's memory: a restart
+ends them, and `GET /api/jobs/{id}` then answers 404. `files` is
 `[{name, size, clip}]` once done, `result` is what some jobs hand back (above), and
 `error` is the failure message on a failed job.
 

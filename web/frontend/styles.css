@@ -144,6 +144,7 @@ h1 {
 .job-main { flex: 1; min-width: 0; }
 .job-title { font-size: 0.9rem; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .job-sub { font-size: 0.8rem; word-break: break-word; }
+.job-progress { display: block; width: 100%; height: 0.45rem; margin: 0.2rem 0; accent-color: var(--accent); }
 .job-file { color: var(--accent-text); text-decoration: none; }
 .job-file:hover { text-decoration: underline; }
 .jobs-empty { margin: 0; padding: 0.9rem 1rem; font-size: 0.9rem; }
@@ -826,6 +827,17 @@ footer { padding: 2rem 1.25rem; font-size: 0.8rem; }
 .stt-actions #stt-gaps, .stt-actions #stt-file { background: var(--machine-soft); border-color: var(--machine); }
 .stt-actions #stt-gaps:hover:not(:disabled), .stt-actions #stt-file:hover:not(:disabled) { color: var(--text); border-color: var(--text); }
 .stt-actions { gap: 0.4rem 0.5rem; }
+/* Disabled (a transcription runs): still a button's outline, but dashed, unfilled and faint,
+   so it reads as off rather than as plain text or as the live button. */
+.stt-actions .reindex-link:disabled,
+.stt-actions #stt-gaps:disabled, .stt-actions #stt-file:disabled {
+  opacity: 1; color: var(--faint); background: transparent; border-style: dashed;
+  border-color: var(--line-strong); cursor: not-allowed;
+}
+/* A running transcription's meter, with its words beside it (and under it when narrow). */
+.stt-progress { display: flex; flex-wrap: wrap; align-items: center; gap: 0.25rem 0.6rem; margin-top: 0.35rem; }
+.stt-progress progress { flex: 1 1 10rem; min-width: 6rem; height: 0.55rem; accent-color: var(--machine); }
+.stt-progress-text { flex: 0 1 auto; font-variant-numeric: tabular-nums; font-size: 0.85rem; color: var(--text); }
 .stt-model { display: inline-flex; gap: 0.35rem; align-items: center; color: var(--dim); font-size: 0.8rem; }
 .stt-model select { font-size: 0.8rem; padding: 0.1rem 0.3rem; }
 .stt-note { margin: 0.35rem 0 0; }
