@@ -17,6 +17,9 @@ Every commit on `dev` that changes behaviour adds a line under **Unreleased**;
   width. Before, the only one sat in the preview panel, which phones don't show, so on a
   phone nothing on screen said a tap on the line opened it. On a narrow screen the result's
   buttons now wrap beside its score instead of covering it.
+- **The Machine transcript row's actions look like buttons.** Fill gaps, Transcribe file,
+  Copy to library and the rest were plain text with nothing to say they could be pressed;
+  each now has an outline, and the two that start a run are tinted violet.
 
 ### LineFinder (M27)
 

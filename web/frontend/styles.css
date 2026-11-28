@@ -816,6 +816,16 @@ footer { padding: 2rem 1.25rem; font-size: 0.8rem; }
 /* Export .srt is a link: centre its text in the 24 px target as the buttons beside it do. */
 .stt-actions .reindex-link { display: inline-flex; align-items: center; }
 .stt-bar .reindex-link:hover { color: var(--accent-text); }
+/* The transcript's actions read as buttons, not as text: an outline each, and the two that
+   start a run (Fill gaps, Transcribe file) filled in the machine colour. */
+.stt-actions .reindex-link {
+  min-height: 1.75rem; padding: 0.15rem 0.65rem; border: 1px solid var(--line-strong);
+  border-radius: var(--radius-sm); background: var(--raised); font-weight: 600;
+}
+.stt-actions .reindex-link:hover:not(:disabled) { border-color: var(--accent-text); text-decoration: none; }
+.stt-actions #stt-gaps, .stt-actions #stt-file { background: var(--machine-soft); border-color: var(--machine); }
+.stt-actions #stt-gaps:hover:not(:disabled), .stt-actions #stt-file:hover:not(:disabled) { color: var(--text); border-color: var(--text); }
+.stt-actions { gap: 0.4rem 0.5rem; }
 .stt-model { display: inline-flex; gap: 0.35rem; align-items: center; color: var(--dim); font-size: 0.8rem; }
 .stt-model select { font-size: 0.8rem; padding: 0.1rem 0.3rem; }
 .stt-note { margin: 0.35rem 0 0; }
