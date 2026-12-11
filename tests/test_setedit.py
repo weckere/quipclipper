@@ -1,0 +1,220 @@
+"""The set editor's model (M28): LeadStinger's slot grid and the editor's operations.
+
+``setedit.py`` is the CLI's copy (``sets.edit``); the web editor runs ``setgrid.js``, and
+``web/backend/tests/test_setgrid_js.py`` checks the two agree. The grid cases come from
+LeadStinger's own ``src/rows.rs`` tests.
+"""
+
+from __future__ import annotations
+
+import copy
+
+import pytest
+
+from quipclipper import setedit as se
+
+
+def titles(the_set: dict) -> list[list[str]]:
+    """The grid by title, "_" for a blank."""
+    g = se.grid_of(the_set)
+    return [["_" if s is None else the_set["tiles"][s]["title"] for s in row] for row in g]
+
+
+def board(rows, blanks=(), n=None, columns=4, **extra) -> dict:
+    n = sum(rows) if n is None else n
+    tiles = [{"file": f"media/{i:064x}.flac", "title": str(i)} for i in range(n)]
+    return {"format": "leadstinger-set", "version": 3,
+            "sets": [{"name": "B", "columns": columns, "rows": list(rows),
+                      "blanks": [list(b) for b in blanks], "tiles": tiles, **extra}]}
+
+
+def test_empty_rows_are_the_old_column_wrap():
+    assert se.derive([], [], 5, 2) == [[0, 1], [2, 3], [4]]
+    # Tiles beyond the stored rows fill the last row up to columns, then new rows.
+    assert se.derive([1], [], 4, 2) == [[0, 1], [2, 3]]
+
+
+def test_blanks_sit_in_their_rows_and_trailing_ones_stay():
+    assert se.derive([2, 1], [[0, 1], [1, 1]], 3, 4) == [[0, None, 1], [2, None]]
+    # A row whose pads ran out goes, with its blanks.
+    assert se.derive([2, 2], [[1, 0]], 2, 4) == [[0, 1]]
+
+
+def test_move_into_a_blank_a_gap_and_a_new_row():
+    m = board([3, 2], blanks=[(0, 1)])
+    s = m["sets"][0]
+    assert titles(s) == [["0", "_", "1", "2"], ["3", "4"]]
+    # Pad 4 into the blank: the blank is filled, its old row closes up.
+    got = se.apply(m, {"op": "move", "tile": 4, "to": {"kind": "slot", "row": 0, "at": 1}})
+    assert titles(got["sets"][0]) == [["0", "4", "1", "2"], ["3"]]
+    # Pad 0 into the gap before slot 1 of row 1 (with 0 taken out, rows keep their numbers).
+    got = se.apply(m, {"op": "move", "tile": 0, "to": {"kind": "gap", "row": 1, "at": 1}})
+    assert titles(got["sets"][0]) == [["_", "1", "2"], ["3", "0", "4"]]
+    # Pad 2 as a new last row.
+    got = se.apply(m, {"op": "move", "tile": 2, "to": {"kind": "row", "row": 2}})
+    assert titles(got["sets"][0]) == [["0", "_", "1"], ["3", "4"], ["2"]]
+    assert got["sets"][0]["rows"] == [2, 2, 1] and got["sets"][0]["blanks"] == [[0, 1]]
+    # A slot past a row's end: blanks fill the space up to it (D-190).
+    got = se.apply(m, {"op": "move", "tile": 0, "to": {"kind": "slot", "row": 1, "at": 4}})
+    assert titles(got["sets"][0]) == [["_", "1", "2"], ["3", "4", "_", "_", "0"]]
+
+
+def test_a_row_a_moved_pad_leaves_empty_goes():
+    m = board([1, 2])
+    got = se.apply(m, {"op": "move", "tile": 0, "to": {"kind": "gap", "row": 1, "at": 0}})
+    assert titles(got["sets"][0]) == [["0", "1", "2"]]
+    assert got["sets"][0]["rows"] == [3] and "blanks" not in got["sets"][0]
+
+
+def test_blanks_in_and_out_and_a_removed_pad():
+    m = board([2, 2])
+    got = se.apply(m, {"op": "blank", "row": 1, "at": 0})
+    assert titles(got["sets"][0]) == [["0", "1"], ["_", "2", "3"]]
+    got = se.apply(got, {"op": "unblank", "row": 1, "at": 0})
+    assert titles(got["sets"][0]) == [["0", "1"], ["2", "3"]] and "blanks" not in got["sets"][0]
+    with pytest.raises(se.EditError):
+        se.apply(m, {"op": "unblank", "row": 0, "at": 0})  # a pad, not a blank
+    with pytest.raises(se.EditError):
+        se.apply(m, {"op": "blank", "row": 5, "at": 0})    # a row can't be all blanks
+    got = se.apply(m, {"op": "remove", "tile": 1})
+    assert titles(got["sets"][0]) == [["0"], ["2", "3"]]
+    assert len(got["sets"][0]["tiles"]) == 3
+
+
+def test_an_edit_changes_only_what_it_is_about():
+    """The round trip the editor depends on: unknown set and tile fields, and fields the
+    editor doesn't model, come back exactly as they were."""
+    m = board([2, 1], blanks=[(0, 2)], future_set_field={"keep": [1, 2]},
+              notes="Act one", locked=False)
+    m["app"] = "LeadStinger 0.9"
+    m["future_top"] = 1
+    t0 = m["sets"][0]["tiles"][0]
+    t0.update(cues=[{"start": 0, "end": 1, "text": "x"}], cues_source={"kind": "whisper"},
+              hotkey="q", vamp=[1.0, 2.0], markers=[{"at": 1.5, "name": "hit"}],
+              on_start=["/osc 1"], sends=[{"output": "Main", "gain_db": -3}],
+              picture="media/" + "e" * 64 + ".png", some_new_tile_field={"nested": True})
+    before = copy.deepcopy(m)
+    ops = [{"op": "move", "tile": 2, "to": {"kind": "gap", "row": 0, "at": 0}},
+           {"op": "set", "tile": 1, "field": "trim_start", "value": 0.5},
+           {"op": "set", "tile": 1, "field": "trim_end", "value": "2.25"},
+           {"op": "set", "tile": 1, "field": "title", "value": "Red Alert"},
+           {"op": "set", "tile": 1, "field": "fade_in", "value": 0.2},
+           {"op": "set", "tile": 1, "field": "hold", "value": "on"}]
+    got = m
+    for op in ops:
+        got = se.apply(got, op)
+    assert m == before, "apply never changes its input"
+    s, s0 = got["sets"][0], before["sets"][0]
+    assert {k: v for k, v in got.items() if k != "sets"} == \
+        {k: v for k, v in before.items() if k != "sets"}
+    assert {k: v for k, v in s.items() if k not in ("tiles", "rows", "blanks")} == \
+        {k: v for k, v in s0.items() if k not in ("tiles", "rows", "blanks")}
+    # Tile 2 moved to the front; tile 0 (now 1) was edited, and only where asked.
+    assert s["tiles"][0] == s0["tiles"][2] and s["tiles"][2] == s0["tiles"][1]
+    edited = s["tiles"][1]
+    changed = {k for k in edited.keys() | s0["tiles"][0].keys()
+               if edited.get(k) != s0["tiles"][0].get(k)}
+    assert changed == {"trim_start", "trim_end", "title", "fade_in", "hold", "mode"}
+    assert (edited["trim_start"], edited["trim_end"], edited["mode"]) == (0.5, 2.25, "hold")
+
+
+def test_fields_are_written_as_leadstinger_writes_them():
+    m = board([1])
+    t = lambda m: m["sets"][0]["tiles"][0]  # noqa: E731
+    got = se.apply(m, {"op": "set", "tile": 0, "field": "gain_db", "value": 30})
+    assert t(got)["gain_db"] == 24.0  # clamped to ±24 dB
+    got = se.apply(got, {"op": "set", "tile": 0, "field": "gain_db", "value": 0})
+    assert "gain_db" not in t(got)    # a default is left out
+    got = se.apply(got, {"op": "set", "tile": 0, "field": "loop", "value": True})
+    assert t(got)["loop"] is True
+    got = se.apply(got, {"op": "set", "tile": 0, "field": "loop", "value": "off"})
+    assert "loop" not in t(got)
+    got = se.apply(got, {"op": "set", "tile": 0, "field": "volume", "value": "0.8004"})
+    assert t(got)["volume"] == 0.8
+    with pytest.raises(se.EditError):
+        se.apply(m, {"op": "set", "tile": 0, "field": "color", "value": "chartreuse"})
+    with pytest.raises(se.EditError):
+        se.apply(m, {"op": "set", "tile": 0, "field": "hotkey", "value": "q"})
+    with pytest.raises(se.EditError):  # an end before the start
+        se.apply(se.apply(m, {"op": "set", "tile": 0, "field": "trim_start", "value": 3}),
+                 {"op": "set", "tile": 0, "field": "trim_end", "value": 2})
+
+
+def test_press_options_override_the_old_mode():
+    assert se.press_of({"mode": "restart"}) == {"hold": False, "pausable": False,
+                                                "one_shot": True}
+    assert se.press_of({"mode": "restart", "hold": True}) == {"hold": True, "pausable": False,
+                                                              "one_shot": False}
+    m = board([1])
+    m["sets"][0]["tiles"][0]["mode"] = "pause"
+    got = se.apply(m, {"op": "set", "tile": 0, "field": "hold", "value": True})
+    tile = got["sets"][0]["tiles"][0]
+    assert (tile["hold"], tile["pausable"], tile["mode"]) == (True, True, "hold")
+
+
+def test_action_targets_follow_their_tiles():
+    m = board([3])
+    m["sets"][0]["tiles"][2]["action"] = {"kind": "stop", "targets": [
+        {"set": 0, "tile": 0}, {"set": 0, "tile": 1}, {"set": 0}]}
+    got = se.apply(m, {"op": "move", "tile": 0, "to": {"kind": "gap", "row": 0, "at": 2}})
+    # Order now 1, 2, 0: the stop tile (now at 1) still stops what it stopped.
+    targets = got["sets"][0]["tiles"][1]["action"]["targets"]
+    assert targets == [{"set": 0, "tile": 2}, {"set": 0, "tile": 0}, {"set": 0}]
+    got = se.apply(m, {"op": "remove", "tile": 0})
+    assert got["sets"][0]["tiles"][1]["action"]["targets"] == [{"set": 0, "tile": 0},
+                                                               {"set": 0}]
+
+
+def test_add_a_pad_its_clip_and_the_name():
+    m = board([], n=0)
+    clip = "media/" + "a" * 64 + ".flac"
+    got = se.apply(m, {"op": "add", "file": clip, "title": "New"})
+    got = se.apply(got, {"op": "add", "file": clip})
+    s = got["sets"][0]
+    assert [t.get("title") for t in s["tiles"]] == ["New", None]
+    assert [t["color"] for t in s["tiles"]] == ["red", "orange"]  # TileColor::nth
+    got = se.apply(got, {"op": "file", "tile": 1, "file": "media/" + "b" * 64 + ".wav"})
+    assert got["sets"][0]["tiles"][1]["file"].endswith(".wav")
+    got = se.apply(got, {"op": "name", "value": " Bridge "})
+    assert got["sets"][0]["name"] == "Bridge"
+    with pytest.raises(se.EditError):
+        se.apply(m, {"op": "add", "file": "Bridge/a.flac"})
+
+
+def test_ctrl_arrow_moves_as_leadstinger_does():
+    # rows.rs / app.rs row_move cases, reproduced through apply.
+    m = board([2, 2], blanks=[(0, 1)])
+    assert titles(m["sets"][0]) == [["0", "_", "1"], ["2", "3"]]
+    # Ctrl+Right on 0: past the blank (they swap).
+    got = se.apply(m, {"op": "move", "tile": 0, "to": {"kind": "gap", "row": 0, "at": 1}})
+    assert titles(got["sets"][0]) == [["_", "0", "1"], ["2", "3"]]
+    # Ctrl+Up on 3 (slot 1 of row 1): into the blank above.
+    got = se.apply(m, {"op": "move", "tile": 3, "to": {"kind": "slot", "row": 0, "at": 1}})
+    assert titles(got["sets"][0]) == [["0", "3", "1"], ["2"]]
+
+
+@pytest.mark.parametrize("text, op", [
+    ("move 3 slot 0:1", {"op": "move", "tile": 3, "to": {"kind": "slot", "row": 0, "at": 1}}),
+    ("move 3 gap 1:0", {"op": "move", "tile": 3, "to": {"kind": "gap", "row": 1, "at": 0}}),
+    ("move 0 row 2", {"op": "move", "tile": 0, "to": {"kind": "row", "row": 2}}),
+    ("blank 0:3", {"op": "blank", "row": 0, "at": 3}),
+    ("unblank 1:0", {"op": "unblank", "row": 1, "at": 0}),
+    ("remove 4", {"op": "remove", "tile": 4}),
+    ("set 2 title=Red Alert, again", {"op": "set", "tile": 2, "field": "title",
+                                      "value": "Red Alert, again"}),
+    ("set 2 trim_end=", {"op": "set", "tile": 2, "field": "trim_end", "value": ""}),
+    ("add media/ab.flac Make it so", {"op": "add", "file": "media/ab.flac",
+                                      "title": "Make it so"}),
+    ("file 1 media/ab.flac", {"op": "file", "tile": 1, "file": "media/ab.flac"}),
+    ("name Bridge crew", {"op": "name", "value": "Bridge crew"}),
+    ('{"op": "remove", "tile": 1}', {"op": "remove", "tile": 1}),
+])
+def test_the_cli_spelling(text, op):
+    assert se.parse_op(text) == op
+
+
+@pytest.mark.parametrize("text", ["move 3 0:1", "move x slot 0:1", "blank 3", "set 2 title",
+                                  "", "jump 3", "{nope"])
+def test_bad_cli_operations_say_how_to_write_them(text):
+    with pytest.raises(se.EditError):
+        se.parse_op(text)

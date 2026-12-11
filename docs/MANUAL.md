@@ -27,6 +27,7 @@ code is built the way it is, see [`DESIGN_NOTES.md`](DESIGN_NOTES.md).
   - [Searching dialogue](#searching-dialogue)
   - [The workspace](#the-workspace)
   - [Bookmarks and clips](#bookmarks-and-clips)
+  - [Sets: the set editor](#sets-the-set-editor)
   - [Settings](#settings)
   - [Keyboard, screen readers and low vision](#keyboard-screen-readers-and-low-vision)
   - [YouTube sources (experimental)](#youtube-sources-experimental)
@@ -155,7 +156,8 @@ typing what you remember, select it on the script, and cut it. The screenshots i
   folder**, **Whole library**, or **N folders** when the library filter has narrowed the
   list. It follows the page you are on until you pick one yourself. With Jellyfin set up,
   the chip's menu also has **Now playing**. `/` jumps to the box from anywhere.
-- **Library**, **Bookmarks** and **Clips** switch pages.
+- **Library**, **Bookmarks**, **Clips** and **Sets** switch pages ([Sets](#sets-the-set-editor):
+  the soundboard sets kept here for LeadStinger).
 - **Jobs** counts the clips, downloads and subtitle fetches that are running, and opens a
   list of recent jobs: cancel or dismiss one, download a finished clip, or clear the
   finished ones.
@@ -397,6 +399,80 @@ LeadStinger toggle). **Clear all** deletes them all, after asking.
 **Clips** is the clips library: folders and finished clips with their sizes. Download a
 clip, send one to LeadStinger, open one in the workspace (a clip is a file like any other:
 search it, bookmark it, cut a clip from it), or tick several and re-cut them.
+
+### Sets: the set editor
+
+**Sets** (`#/sets`) lists the [LeadStinger sets kept on the server](#sets-kept-on-the-server-hosted-sets):
+each one's pads, size, when it last changed and its revision. **New set** makes an empty
+one and opens it; **Upload set file…** takes a LeadStinger `.lsset` (each set in it becomes
+a set here); each row can be **Download**ed as a `.lsset`, **Duplicate**d, **Rename**d or
+**Delete**d (it asks first; a copy in LeadStinger stays).
+
+Opening a set (`#/sets/<id>`) shows it as LeadStinger lays out its board: the setlist on
+the left, the pads in their rows with their blank slots, and the selected pad's settings on
+the right. Each row is as many slots wide as the set's row size (or as the row, if it holds
+more), so a fuller row's pads narrow, as in LeadStinger.
+
+- **Arrange.** Drag a pad onto a blank slot to fill it, between two pads, past a row's end,
+  or into the gap between rows (or above the first, below the last) to start a new row; a
+  row left without pads goes. Audio files dropped on the board become new pads. **Blank
+  before** puts a blank slot before the selected pad or blank, **Remove blank** takes one
+  out, and **New row** moves the selected pad into a row of its own below. The pad
+  inspector's arrows (←↑↓→) do what Ctrl/⌘+arrow does on the board.
+- **The pad.** Click a pad to select it. Its title, emoji and colour (LeadStinger's 16), the
+  trim (drag the amber handles on the waveform, use the arrow keys on them, or type the
+  start and end in seconds; an empty end plays to the clip's end), volume, gain (±24 dB),
+  fade in and out (up to 10 s), and the press options: **Hold** (plays while held),
+  **Pausable** (a second press pauses), **One shot** (a second press starts it again),
+  **Loop** and **Muted**. **Replace clip…** gives the pad another audio file and keeps the
+  rest; **Remove pad** takes it out. **Add pads…** adds one pad for each audio file you pick
+  (FLAC, WAV, AIFF, Ogg, MP3, M4A), at the end of the set.
+- **Audition.** **Play** (or Space on the board, or a double-click) plays the pad as
+  LeadStinger would: from its trim start to its trim end, at its volume and gain, with its
+  fades, looping when it loops. Play again to stop.
+- **Everything else is kept.** Settings the editor doesn't show (hotkeys, cues and
+  subtitles, vamp, markers, actions, outputs and sends, OSC and MIDI messages, pictures, notes
+  and any field a newer LeadStinger adds) go back exactly as they were; the inspector lists
+  the ones a pad has. Change them in LeadStinger. An action pad that targets other pads keeps
+  pointing at the same pads when you move them. A set locked in LeadStinger opens read-only.
+- **Saving.** Nothing is written until **Save** (Ctrl/⌘+S), which sends the whole set and
+  says so beside the button; **Undo** and **Redo** (Ctrl/⌘+Z, Ctrl/⌘+Shift+Z) step through
+  every change since the set was opened. If the set changed somewhere else since you opened
+  it (LeadStinger pushed, or another browser saved), Save writes nothing and lists your
+  unsaved changes: **Reload theirs** drops them and loads the set as it is now, **Save mine
+  over theirs** replaces the other change with yours, **Keep editing** closes the notice.
+  Going to another page keeps your unsaved changes for when you come back; closing or
+  reloading the tab asks first.
+
+Keyboard: the board is one Tab stop. Arrows move between slots, Home and End go to a row's
+ends, Ctrl/⌘+arrow moves the pad (left and right swap it with the slot beside it, up and
+down take it to the same slot of the next row, or into a new row past the first or last),
+Enter selects it and goes to its title, Space plays it, B adds a blank before it, R moves it
+into a new row, Delete removes a blank.
+
+Every action has a command: `sets.new`, `sets.upload`, `sets.download`, `sets.duplicate`,
+`sets.rename`, `sets.delete`, and `sets.edit` for the editor's changes, which reads the set,
+applies them and saves it in one go:
+
+```bash
+quipclipper sets.new "Bridge" --columns 5
+quipclipper sets.add-media 0f1e2d3c4b5a6978 alarm.flac     # → media/<sha256>.flac
+quipclipper sets.edit 0f1e2d3c4b5a6978 \
+  -o "add media/9f86d0…b0f00a08.flac Red Alert" \
+  -o "move 3 slot 0:1" -o "blank 1:0" -o "move 2 row 0" \
+  -o "set 0 trim_start=0.5" -o "set 0 trim_end=2.25" -o "set 0 color=red" -o "set 0 loop=on"
+quipclipper sets.edit 0f1e2d3c4b5a6978 -o "remove 4" --dry-run   # print the result only
+```
+
+Tiles, rows and slots count from 0. `move TILE slot ROW:SLOT` fills a blank slot (past a
+row's end, blank slots fill the space up to it), `move TILE gap ROW:SLOT` goes into the gap
+before that slot, and `move TILE row ROW` makes a new row before row ROW (the row count: a
+new last row); a place is counted with the moved pad already taken out of its slot.
+`blank ROW:SLOT` and `unblank ROW:SLOT` add and remove blank slots, `remove TILE` removes a
+pad, `set TILE FIELD=VALUE` sets `title`, `emoji`, `color`, `trim_start`, `trim_end` (empty:
+the clip's end), `volume` (0–1), `muted`, `gain_db`, `fade_in`, `fade_out`, `loop`, `hold`,
+`pausable` or `one_shot` (on/off), `add` and `file` name a clip `sets.add-media` uploaded,
+and `name NAME` renames the set. A set changed since `sets.edit` read it is refused (`409`).
 
 ### Settings
 
@@ -1155,7 +1231,8 @@ quipclipper sets.delete 0f1e2d3c4b5a6978
 `leadstinger.set --hosted` keeps the set it cuts from your lines as a hosted set too. To
 edit a set by hand, `sets.get ID` shows its manifest; save that, change it, and send it back
 with `sets.manifest ID manifest.json --base-revision N` (fields you don't touch, even ones
-QuipClipper doesn't know, are kept). An app LeadStinger pairs with asks for the
+QuipClipper doesn't know, are kept), or use the web app's [set editor](#sets-the-set-editor)
+or `sets.edit`. An app LeadStinger pairs with asks for the
 `sets.read` and `sets.write` scopes ("read" and "add, change and delete the soundboard sets
 kept here" on the banner). One upload may be up to 2 GB (`QC_SETS_MAX_MB`; NixOS:
 `sets.maxUploadMegabytes`). The API is in [API.md](API.md#hosted-sets).

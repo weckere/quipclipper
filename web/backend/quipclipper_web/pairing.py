@@ -120,6 +120,7 @@ SCOPE_PATTERNS: dict[str, tuple[tuple[str, re.Pattern], ...]] = {
         ("PUT", re.compile(r"^/api/sets/[^/]+$")),
         ("DELETE", re.compile(r"^/api/sets/[^/]+$")),
         ("PUT", re.compile(r"^/api/sets/[^/]+/manifest$")),
+        ("POST", re.compile(r"^/api/sets/new$")),
         ("POST", re.compile(r"^/api/sets/[^/]+/(media|tiles|rename|duplicate)$")),
         ("PUT", re.compile(r"^/api/sets/[^/]+/tiles/[0-9]+/file$")),
     ),

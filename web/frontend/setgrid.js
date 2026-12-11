@@ -1,0 +1,424 @@
+// quipclipper-web: the set editor's model (M28). No DOM and no requests: plain functions
+// over a hosted set's LeadStinger manifest, so tests can run them (node) and compare them
+// with the CLI's copy, src/quipclipper/setedit.py (web/backend/tests/test_setgrid_js.py).
+//
+// A set keeps its tiles in one list in reading order; `rows` (pads per grid row) and
+// `blanks` ([row, slot] of each blank slot) give the grid's shape and `columns` the row
+// size new tiles fill: LeadStinger's src/rows.rs, ported rule for rule (derive, put, take,
+// arrange). Every operation returns a new manifest and changes only the fields it is
+// about; every other field, unknown ones included, goes back as it came (D-155). The one
+// exception: an action tile's `targets` name tiles by their place, so a change of order
+// renumbers them (and drops a target whose tile was removed).
+(function (root) {
+  "use strict";
+
+  // LeadStinger's tile colours (TileColor), in the order it hands them to new tiles (gray
+  // never), with the fills its default theme paints them (theme.rs tile_fill).
+  const COLORS = ["red", "orange", "yellow", "lime", "green", "mint", "teal", "cyan", "blue",
+    "indigo", "purple", "pink", "rose", "crimson", "brown", "gray"];
+  const COLOR_FILL = {
+    blue: "#5684D6", cyan: "#5EAAD6", teal: "#50BEA8", green: "#68BA62", lime: "#A8C44C",
+    yellow: "#DEC448", orange: "#E6983E", red: "#DE6848", crimson: "#D6526E", pink: "#C456A8",
+    purple: "#9662CE", indigo: "#6E68D6", gray: "#8296AA", brown: "#B28C6E", mint: "#78AA8C",
+    rose: "#BE7896",
+  };
+  const DEFAULT_COLUMNS = 5;
+  const MAX_SLOT = 256;
+  const GAIN_DB_MAX = 24;
+  const FADE_MAX = 10;
+  const EMOJI_MAX_CHARS = 24;
+  const FIELDS = ["title", "emoji", "color", "trim_start", "trim_end", "volume", "muted",
+    "gain_db", "fade_in", "fade_out", "loop", "hold", "pausable", "one_shot"];
+
+  class EditError extends Error {}
+
+  // --- the slot grid (rows.rs) ---------------------------------------------------------
+  // A grid is an array of rows, each an array of slots: a tile's index or null (blank).
+
+  function derive(rows, blanks, n, columns) {
+    const cols = Math.max(columns | 0, 1);
+    const out = [];
+    let next = 0;
+    rows.forEach((k0, r) => {
+      const k = Math.min(k0 | 0, n - next);
+      if (k <= 0) return;
+      const here = [...new Set(blanks.filter((b) => (b[0] | 0) === r).map((b) => b[1] | 0))]
+        .sort((a, b) => a - b);
+      const row = [];
+      let pads = 0, b = 0;
+      while (pads < k) {
+        if (b < here.length && here[b] === row.length) { row.push(null); b++; }
+        else { row.push(next++); pads++; }
+      }
+      for (; b < here.length; b++) row.push(null);
+      out.push(row);
+    });
+    const rest = [];
+    for (let i = next; i < n; i++) rest.push(i);
+    put(out, { kind: "append" }, rest, cols);
+    return out;
+  }
+
+  function put(grid, place, items, columns) {
+    if (!items.length) return;
+    const cols = Math.max(columns | 0, 1);
+    const { kind } = place;
+    if (kind === "append") {
+      items = items.slice();
+      if (grid.length) {
+        const last = grid[grid.length - 1];
+        while (last.length < cols && items.length) last.push(items.shift());
+      }
+      while (items.length) grid.push(items.splice(0, cols));
+      return;
+    }
+    if (kind === "gap") {
+      const { row } = place;
+      if (row < grid.length) {
+        const at = Math.min(place.at, grid[row].length);
+        grid[row].splice(at, 0, ...items);
+      } else grid.push(items.slice());
+      return;
+    }
+    if (kind === "slot") {
+      const { row, at } = place;
+      if (row < grid.length && at < grid[row].length && grid[row][at] === null) {
+        grid[row][at] = items[0];
+        grid[row].splice(at + 1, 0, ...items.slice(1));
+        return;
+      }
+      if (row < grid.length && at > grid[row].length && at < MAX_SLOT) {
+        while (grid[row].length < at) grid[row].push(null);
+        grid[row].push(...items);
+        return;
+      }
+      put(grid, { kind: "gap", row, at }, items, cols);
+      return;
+    }
+    if (kind === "row") {
+      grid.splice(Math.min(place.row, grid.length), 0, items.slice());
+      return;
+    }
+    throw new EditError(`unknown place ${kind}`);
+  }
+
+  function find(grid, item) {
+    for (let r = 0; r < grid.length; r++) {
+      const s = grid[r].indexOf(item);
+      if (s >= 0) return [r, s];
+    }
+    return null;
+  }
+
+  function take(grid, item) {
+    const at = find(grid, item);
+    if (at) grid[at[0]].splice(at[1], 1);
+    return at;
+  }
+
+  function columnsOf(set) {
+    const c = set.columns;
+    return typeof c === "number" && Number.isFinite(c) ? Math.min(Math.max(Math.trunc(c), 1), 12)
+      : DEFAULT_COLUMNS;
+  }
+
+  function gridOf(set) {
+    const tiles = set.tiles || [];
+    return derive(set.rows || [], set.blanks || [], tiles.length, columnsOf(set));
+  }
+
+  function arrange(set, grid, keep = null) {
+    const tiles = set.tiles || [];
+    const kept = grid.filter((row) => row.some((s) => s !== null));
+    grid.splice(0, grid.length, ...kept);
+    const order = [], named = new Set(), rows = [], blanks = [];
+    grid.forEach((row, r) => {
+      let pads = 0;
+      row.forEach((slot, s) => {
+        if (slot !== null && !named.has(slot) && slot >= 0 && slot < tiles.length) {
+          order.push(slot); named.add(slot); pads++;
+        } else blanks.push([r, s]);
+      });
+      rows.push(pads);
+    });
+    for (let i = 0; i < tiles.length; i++) {
+      if (!named.has(i) && (keep === null || keep.has(i))) order.push(i);
+    }
+    const newOf = new Map(order.map((old, i) => [old, i]));
+    set.tiles = order.map((i) => tiles[i]);
+    renumberTargets(set.tiles, newOf);
+    set.rows = rows;
+    if (blanks.length) set.blanks = blanks; else delete set.blanks;
+  }
+
+  function renumberTargets(tiles, newOf) {
+    for (const tile of tiles) {
+      const action = tile && typeof tile === "object" ? tile.action : null;
+      const targets = action && typeof action === "object" ? action.targets : null;
+      if (!Array.isArray(targets)) continue;
+      const kept = [];
+      for (let t of targets) {
+        if (t && typeof t === "object" && (t.set ?? 0) === 0 && Number.isInteger(t.tile)) {
+          if (!newOf.has(t.tile)) continue;
+          t = { ...t, tile: newOf.get(t.tile) };
+        }
+        kept.push(t);
+      }
+      action.targets = kept;
+    }
+  }
+
+  // --- the operations --------------------------------------------------------------------
+
+  function setOf(manifest) {
+    const sets = manifest.sets;
+    if (!Array.isArray(sets) || sets.length !== 1 || !sets[0] || typeof sets[0] !== "object") {
+      throw new EditError("a hosted set's manifest holds exactly one set");
+    }
+    if (!Array.isArray(sets[0].tiles)) sets[0].tiles = [];
+    return sets[0];
+  }
+
+  function tileIndex(set, i) {
+    if (!Number.isInteger(i) || i < 0 || i >= set.tiles.length) {
+      throw new EditError(`there is no tile ${i} (the set has ${set.tiles.length})`);
+    }
+    return i;
+  }
+
+  // To the millisecond, halves up: setedit.py rounds the same way.
+  const round3 = (v) => {
+    const r = Math.floor(v * 1000 + 0.5) / 1000;
+    return Object.is(r, -0) ? 0 : r;
+  };
+
+  function num(value, lo, hi, name) {
+    const v = typeof value === "number" ? value
+      : typeof value === "string" && value.trim() !== "" ? Number(value) : NaN;
+    if (!Number.isFinite(v)) throw new EditError(`${name} must be a number, not ${JSON.stringify(value)}`);
+    return round3(Math.min(Math.max(v, lo), hi));
+  }
+
+  function bool(value, name) {
+    if (typeof value === "boolean") return value;
+    const s = typeof value === "string" ? value.toLowerCase() : null;
+    if (["true", "on", "yes", "1"].includes(s)) return true;
+    if (["false", "off", "no", "0", ""].includes(s)) return false;
+    throw new EditError(`${name} must be on or off, not ${JSON.stringify(value)}`);
+  }
+
+  /** The pad options (LeadStinger's D-145): hold, pausable and one_shot override the old
+   *  single mode; without them, the mode says which is on. */
+  function pressOf(tile) {
+    if (["hold", "pausable", "one_shot"].some((k) => tile[k] != null)) {
+      return { hold: !!tile.hold, pausable: !!tile.pausable, one_shot: !!tile.one_shot };
+    }
+    const m = tile.mode;
+    return { hold: m === "hold", pausable: m === "pause", one_shot: m === "restart" };
+  }
+
+  function setPress(tile, press) {
+    for (const k of ["hold", "pausable", "one_shot"]) {
+      if (press[k]) tile[k] = true; else delete tile[k];
+    }
+    tile.mode = press.hold ? "hold" : press.pausable ? "pause" : press.one_shot ? "restart" : "toggle";
+  }
+
+  function setField(tile, field, value) {
+    const orDelete = (k, v) => { if (v) tile[k] = v; else delete tile[k]; };
+    switch (field) {
+      case "title":
+        tile.title = [...String(value ?? "").replace(/\n/g, " ")].slice(0, 200).join("");
+        break;
+      case "emoji":
+        orDelete("emoji", [...String(value ?? "").replace(/\s+/g, "")].slice(0, EMOJI_MAX_CHARS).join(""));
+        break;
+      case "color":
+        if (!COLORS.includes(value)) throw new EditError(`color must be one of ${COLORS.join(", ")}, not ${JSON.stringify(value)}`);
+        tile.color = value;
+        break;
+      case "trim_start":
+        orDelete("trim_start", num(value, 0, 1e7, field));
+        break;
+      case "trim_end":
+        if (value == null || value === "" || value === "end") delete tile.trim_end;
+        else tile.trim_end = num(value, 0, 1e7, field);
+        break;
+      case "volume":
+        tile.volume = num(value, 0, 1, field);
+        break;
+      case "gain_db":
+        orDelete("gain_db", num(value, -GAIN_DB_MAX, GAIN_DB_MAX, field));
+        break;
+      case "fade_in": case "fade_out":
+        orDelete(field, num(value, 0, FADE_MAX, field));
+        break;
+      case "loop": case "muted":
+        orDelete(field, bool(value, field));
+        break;
+      case "hold": case "pausable": case "one_shot": {
+        const press = pressOf(tile);
+        press[field] = bool(value, field);
+        setPress(tile, press);
+        break;
+      }
+      default:
+        throw new EditError(`the editor doesn't change ${JSON.stringify(field)}; one of: ${FIELDS.join(", ")}`);
+    }
+    if (field === "trim_start" || field === "trim_end") {
+      const start = tile.trim_start || 0;
+      if (tile.trim_end != null && tile.trim_end <= start) throw new EditError("trim_end must be after trim_start");
+    }
+  }
+
+  const clone = (v) => JSON.parse(JSON.stringify(v));
+
+  function index(v, name) {
+    if (!Number.isInteger(v) || v < 0) throw new EditError(`${name} must be a whole number from 0, not ${JSON.stringify(v)}`);
+    return v;
+  }
+
+  function place(to) {
+    if (!to || !["gap", "slot", "row"].includes(to.kind)) {
+      throw new EditError("to must be a place: {kind: gap|slot|row, row, at}");
+    }
+    const out = { kind: to.kind, row: index(to.row, "row") };
+    if (to.kind !== "row") out.at = index(to.at, "at");
+    return out;
+  }
+
+  function media(v) {
+    if (typeof v !== "string" || !v.startsWith("media/")) {
+      throw new EditError(`file must name media/<sha256>.<ext>, not ${JSON.stringify(v)}`);
+    }
+    return v;
+  }
+
+  /** `manifest` with one operation applied (a new copy). The operations are the CLI's
+   *  (setedit.py apply): move, blank, unblank, remove, set, add, file, name. */
+  function apply(manifest, op) {
+    const m = clone(manifest);
+    const s = setOf(m);
+    switch (op.op) {
+      case "move": {
+        const i = tileIndex(s, op.tile);
+        const grid = gridOf(s);
+        take(grid, i);
+        put(grid, place(op.to), [i], columnsOf(s));
+        arrange(s, grid);
+        break;
+      }
+      case "blank": {
+        const grid = gridOf(s);
+        const r = index(op.row, "row"), at = index(op.at, "at");
+        if (r >= grid.length) throw new EditError(`there is no row ${r} (a row can't be all blanks)`);
+        put(grid, { kind: "gap", row: r, at }, [null], 1);
+        arrange(s, grid);
+        break;
+      }
+      case "unblank": {
+        const grid = gridOf(s);
+        const r = index(op.row, "row"), at = index(op.at, "at");
+        if (r >= grid.length || at >= grid[r].length || grid[r][at] !== null) {
+          throw new EditError(`slot ${at} of row ${r} isn't blank`);
+        }
+        grid[r].splice(at, 1);
+        arrange(s, grid);
+        break;
+      }
+      case "remove": {
+        const i = tileIndex(s, op.tile);
+        const grid = gridOf(s);
+        take(grid, i);
+        const keep = new Set(s.tiles.map((_, k) => k).filter((k) => k !== i));
+        arrange(s, grid, keep);
+        break;
+      }
+      case "set":
+        setField(s.tiles[tileIndex(s, op.tile)], op.field, op.value);
+        break;
+      case "add": {
+        const n = s.tiles.length;
+        const tile = { file: media(op.file) };
+        const title = String(op.title || "").trim();
+        if (title) tile.title = title.slice(0, 200);
+        tile.color = COLORS[n % (COLORS.length - 1)];
+        const grid = gridOf(s);
+        s.tiles.push(tile);
+        put(grid, { kind: "append" }, [n], columnsOf(s));
+        arrange(s, grid);
+        break;
+      }
+      case "file":
+        s.tiles[tileIndex(s, op.tile)].file = media(op.file);
+        break;
+      case "name": {
+        const name = String(op.value || "").trim();
+        if (name.length < 1 || name.length > 80) throw new EditError("a set's name is 1 to 80 characters");
+        s.name = name;
+        break;
+      }
+      default:
+        throw new EditError(`unknown operation ${JSON.stringify(op.op)}`);
+    }
+    return m;
+  }
+
+  /** Where ⌘/Ctrl+arrow moves the tile at `index` (LeadStinger's row_move, D-116/D-143):
+   *  Left and Right swap it with the slot beside it and cross into the next row's end or
+   *  start; Up and Down take it to the same slot of the row above or below (filling a
+   *  blank there), or past the first or last row into a new row of its own. null: it
+   *  can't go that way. The place is for the grid with the tile taken out. */
+  function rowMove(grid, i, key) {
+    const at = find(grid, i);
+    if (!at) return null;
+    const [row, s] = at;
+    const last = grid.length - 1, alone = grid[row].length === 1;
+    switch (key) {
+      case "ArrowLeft":
+        if (s > 0) return { kind: "gap", row, at: s - 1 };
+        if (row > 0) return { kind: "gap", row: row - 1, at: MAX_SLOT };
+        return null;
+      case "ArrowRight":
+        if (s + 1 < grid[row].length) return { kind: "gap", row, at: s + 1 };
+        if (row < last) return { kind: "gap", row: row + 1, at: 0 };
+        return null;
+      case "ArrowUp":
+        if (row > 0) return { kind: "slot", row: row - 1, at: Math.min(s, grid[row - 1].length) };
+        return alone ? null : { kind: "row", row: 0 };
+      case "ArrowDown":
+        if (row < last) return { kind: "slot", row: row + 1, at: Math.min(s, grid[row + 1].length) };
+        return alone ? null : { kind: "row", row: grid.length };
+      default:
+        return null;
+    }
+  }
+
+  /** A drop target in the grid as it is now ([row, slot] of a slot, or a new row) as the
+   *  place `move` takes: the grid with the moved tile taken out, so a later slot in the
+   *  tile's own row is one less. */
+  function placeAfterTake(grid, i, target) {
+    const from = find(grid, i);
+    if (!from || target.kind === "row") return target;
+    // Rows keep their numbers while the tile is out (rows.rs take); only its own row's
+    // later slots move up one.
+    const [fr, fs] = from;
+    const at = target.row === fr && target.at > fs ? target.at - 1 : target.at;
+    return { ...target, at };
+  }
+
+  /** The tile's audible span: [start, end] in seconds of the file (end null: its end). */
+  function trimOf(tile) {
+    const start = typeof tile.trim_start === "number" ? tile.trim_start : 0;
+    const end = typeof tile.trim_end === "number" ? tile.trim_end : null;
+    return [start, end];
+  }
+
+  const api = {
+    COLORS, COLOR_FILL, FIELDS, DEFAULT_COLUMNS, GAIN_DB_MAX, FADE_MAX, EditError,
+    derive, put, find, take, gridOf, columnsOf, arrange, apply, pressOf, rowMove,
+    placeAfterTake, trimOf,
+  };
+  if (typeof module !== "undefined" && module.exports) module.exports = api;
+  else root.SetGrid = api;
+})(typeof globalThis !== "undefined" ? globalThis : this);

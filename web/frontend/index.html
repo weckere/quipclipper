@@ -64,6 +64,7 @@
         <button type="button" id="library-link" class="clips-nav-link" data-action="library.roots" title="Browse the media library">Library</button>
         <button type="button" id="bookmarks-link" class="clips-nav-link" data-action="bookmark.list" title="Every saved bookmark, across all files">Bookmarks</button>
         <button type="button" id="clips-link" class="clips-nav-link" data-action="clips.list" title="The clips you've made, to download or re-cut">Clips</button>
+        <button type="button" id="sets-link" class="clips-nav-link" data-action="sets.list" title="Soundboard sets kept on this server for LeadStinger: arrange, trim and audition their pads">Sets</button>
         <button type="button" id="jobs-pill" class="jobs-pill" aria-haspopup="dialog" aria-expanded="false" aria-controls="jobs-popover" aria-label="Jobs" title="Clips, downloads and subtitle jobs: what's running and what finished">
           <span class="jobs-dot" aria-hidden="true"></span><span id="jobs-pill-label">Jobs</span>
         </button>
@@ -324,6 +325,106 @@
           <label class="batch-template-label" title="Output path for each clip. A leading folder (e.g. MyBatch/...) puts them all in one folder. Tokens: {source} {timestamp} {end} {duration} {cue} {title} {show} {folder} {year} {season} {episode} {date}; {title}, {show}, {season}, {episode} and {year} come from Jellyfin when it knows the file">Name <input id="bm-batch-template" class="clip-template-input" type="text" autocomplete="off" spellcheck="false" placeholder="{source}/{timestamp}_{cue}_{folder}" /></label>
         </div>
       </div>
+      </section>
+
+      <!-- Hosted LeadStinger sets (M28): the list (#/sets) and the set editor (#/sets/<id>).
+           The editor's model is setgrid.js; Save writes the whole manifest (sets.manifest). -->
+      <section id="sets-view" data-route="sets" hidden>
+        <nav class="breadcrumb">
+          <button type="button" id="sets-back-lib" class="crumb" title="Back to the library">Library</button>
+          <span class="muted"> / </span>
+          <button type="button" id="sets-home" class="crumb" data-action="sets.list" title="Every set kept on this server">Sets</button>
+          <span id="set-crumb" class="muted"></span>
+        </nav>
+        <div id="sets-list-pane">
+          <div class="page-head"><h2 id="sets-title" class="page-title" tabindex="-1">Sets</h2><span id="sets-count" class="muted"></span></div>
+          <p class="muted sets-intro">Soundboard sets kept here for LeadStinger, which pulls and pushes them. Open one to arrange, trim and audition its pads.</p>
+          <div class="sets-toolbar">
+            <button type="button" id="sets-new" class="btn primary" data-action="sets.new" title="Make a new, empty set and open it">New set</button>
+            <label class="btn" title="Upload a LeadStinger set file (.lsset): each set in it becomes a set here">Upload set file…<input id="sets-upload" type="file" accept=".lsset,.zip,application/zip,application/x-leadstinger-set" data-action="sets.upload" class="visually-hidden" /></label>
+            <span id="sets-status" class="muted"></span>
+          </div>
+          <ul id="sets-entries" class="entries sets-entries" data-action="sets.get"></ul>
+          <p id="sets-empty" class="muted" hidden>No sets here yet. Make one, upload a set file, or push one from LeadStinger.</p>
+        </div>
+        <div id="set-editor" class="set-editor" hidden>
+          <aside class="set-side" aria-labelledby="set-side-label">
+            <h3 id="set-side-label" class="set-side-label">SETLIST</h3>
+            <ul id="set-side-list" class="set-side-list"></ul>
+          </aside>
+          <div class="set-main">
+            <div class="set-head">
+              <h2 id="set-name" class="page-title" tabindex="-1"></h2>
+              <button type="button" id="set-rename" class="link-btn" data-action="sets.edit" title="Rename this set (saved with Save)">Rename</button>
+              <span id="set-meta" class="muted"></span>
+            </div>
+            <div class="set-toolbar" role="toolbar" aria-label="Set editor">
+              <label class="btn" title="Add a pad for each audio file you pick (FLAC, WAV, AIFF, Ogg, MP3, M4A), at the end of the set">Add pads…<input id="set-add" type="file" accept="audio/*,.flac,.wav,.aif,.aiff,.ogg,.mp3,.m4a" multiple data-action="sets.add-media sets.edit" class="visually-hidden" /></label>
+              <button type="button" id="set-blank" class="btn ghost" data-action="sets.edit" title="Put a blank slot before the selected pad or blank (B)" disabled>Blank before</button>
+              <button type="button" id="set-unblank" class="btn ghost" data-action="sets.edit" title="Take the selected blank slot out (Delete)" disabled>Remove blank</button>
+              <button type="button" id="set-newrow" class="btn ghost" data-action="sets.edit" title="Move the selected pad into a new row of its own below its row (R)" disabled>New row</button>
+              <span class="batch-spacer"></span>
+              <button type="button" id="set-undo" class="btn ghost" title="Undo the last change (Ctrl+Z / ⌘Z)" disabled>Undo</button>
+              <button type="button" id="set-redo" class="btn ghost" title="Redo (Ctrl+Shift+Z / ⌘⇧Z)" disabled>Redo</button>
+              <span id="set-dirty" class="muted set-dirty"></span>
+              <button type="button" id="set-save" class="btn primary" data-action="sets.manifest" title="Save every change to the server (Ctrl+S / ⌘S); LeadStinger gets it on its next pull" disabled>Save</button>
+            </div>
+            <div id="set-conflict" class="set-banner" role="alert" hidden>
+              <p id="set-conflict-text"></p>
+              <ul id="set-conflict-changes" class="set-changes"></ul>
+              <div class="set-banner-actions">
+                <button type="button" id="set-conflict-reload" class="btn" data-action="sets.get" title="Load the set as it is now on the server; your unsaved changes listed here are dropped">Reload theirs</button>
+                <button type="button" id="set-conflict-overwrite" class="btn" data-action="sets.manifest" title="Save your version over the one on the server; their change is replaced">Save mine over theirs</button>
+                <button type="button" id="set-conflict-keep" class="btn ghost" title="Close this and keep editing; nothing is saved yet">Keep editing</button>
+              </div>
+            </div>
+            <p id="set-locked" class="set-banner" hidden>This set is locked in LeadStinger: you can audition its pads here, but not change it. Unlock it there first.</p>
+            <p id="set-error" class="set-banner error-banner" role="alert" hidden></p>
+            <div id="set-board" class="set-board" role="grid" tabindex="-1" aria-labelledby="set-name" aria-describedby="set-board-help"></div>
+            <p id="set-board-help" class="muted set-help">Drag a pad to move it: onto a blank, between pads, past a row's end or between rows for a new row. Keyboard: arrows move between slots, Ctrl+arrow (⌘+arrow) moves the pad, Enter edits it, Space plays it, B adds a blank before it, R starts a new row, Delete removes a blank.</p>
+          </div>
+          <section id="set-inspector" class="set-inspector panel" aria-labelledby="pad-heading">
+            <h3 id="pad-heading" class="set-side-label">PAD</h3>
+            <p id="pad-none" class="muted">Select a pad to edit it.</p>
+            <div id="pad-form" hidden>
+              <div class="pad-play-row">
+                <button type="button" id="pad-play" class="btn primary" data-action="sets.media" title="Play the pad as LeadStinger would: its trim, volume, gain and fades (Space)">Play</button>
+                <span id="pad-time" class="muted pad-time"></span>
+              </div>
+              <div class="pad-wave" id="pad-wave">
+                <canvas id="pad-wave-canvas" aria-hidden="true"></canvas>
+                <div id="pad-trim-start" class="trim-handle" role="slider" tabindex="0" aria-label="Trim start" title="Where the pad starts playing: drag, or arrows (Shift: bigger steps)"></div>
+                <div id="pad-trim-end" class="trim-handle end" role="slider" tabindex="0" aria-label="Trim end" title="Where the pad stops playing: drag, or arrows (Shift: bigger steps)"></div>
+                <div id="pad-playhead" class="pad-playhead" hidden></div>
+              </div>
+              <div class="pad-grid">
+                <label for="pad-trim-start-in">Start (s)</label><input id="pad-trim-start-in" type="number" min="0" step="0.01" data-field="trim_start" data-action="sets.edit" title="Trim start, in seconds into the clip" />
+                <label for="pad-trim-end-in">End (s)</label><input id="pad-trim-end-in" type="number" min="0" step="0.01" data-field="trim_end" data-action="sets.edit" title="Trim end, in seconds into the clip; empty plays to the clip's end" />
+                <label for="pad-title">Title</label><input id="pad-title" type="text" maxlength="200" data-field="title" data-action="sets.edit" title="The pad's title" />
+                <label for="pad-emoji">Emoji</label><input id="pad-emoji" type="text" maxlength="24" data-field="emoji" data-action="sets.edit" title="Emoji shown beside the title (LeadStinger keeps only emoji)" />
+                <span id="pad-color-label">Colour</span><div id="pad-colors" class="pad-colors" role="radiogroup" aria-labelledby="pad-color-label" data-action="sets.edit"></div>
+                <label for="pad-volume">Volume <output id="pad-volume-out"></output></label><input id="pad-volume" type="range" min="0" max="1" step="0.01" data-field="volume" data-action="sets.edit" title="The pad's volume" />
+                <label for="pad-gain">Gain <output id="pad-gain-out"></output></label><input id="pad-gain" type="range" min="-24" max="24" step="0.1" data-field="gain_db" data-action="sets.edit" title="Raise or lower the clip on top of its volume, ±24 dB" />
+                <label for="pad-fade-in">Fade in <output id="pad-fade-in-out"></output></label><input id="pad-fade-in" type="range" min="0" max="10" step="0.1" data-field="fade_in" data-action="sets.edit" title="Seconds to fade in when it starts" />
+                <label for="pad-fade-out">Fade out <output id="pad-fade-out-out"></output></label><input id="pad-fade-out" type="range" min="0" max="10" step="0.1" data-field="fade_out" data-action="sets.edit" title="Seconds to fade out before its end" />
+              </div>
+              <fieldset class="pad-options">
+                <legend>Press</legend>
+                <label class="checkbox-label" title="Plays while held, stops when let go"><input id="pad-hold" type="checkbox" data-field="hold" data-action="sets.edit" /> Hold</label>
+                <label class="checkbox-label" title="A press while it plays pauses it; the next resumes"><input id="pad-pausable" type="checkbox" data-field="pausable" data-action="sets.edit" /> Pausable</label>
+                <label class="checkbox-label" title="A press while it plays starts it again from the beginning"><input id="pad-one-shot" type="checkbox" data-field="one_shot" data-action="sets.edit" /> One shot</label>
+                <label class="checkbox-label" title="Play the trimmed part over and over until stopped"><input id="pad-loop" type="checkbox" data-field="loop" data-action="sets.edit" /> Loop</label>
+                <label class="checkbox-label" title="Plays silently, keeping its volume"><input id="pad-muted" type="checkbox" data-field="muted" data-action="sets.edit" /> Muted</label>
+              </fieldset>
+              <p class="muted set-help">Move: <button type="button" class="btn ghost pad-move" data-key="ArrowLeft" data-action="sets.edit" aria-label="Move left" title="Move the pad one slot left (Ctrl+←)">←</button><button type="button" class="btn ghost pad-move" data-key="ArrowUp" data-action="sets.edit" aria-label="Move up" title="Move the pad up a row (Ctrl+↑)">↑</button><button type="button" class="btn ghost pad-move" data-key="ArrowDown" data-action="sets.edit" aria-label="Move down" title="Move the pad down a row (Ctrl+↓)">↓</button><button type="button" class="btn ghost pad-move" data-key="ArrowRight" data-action="sets.edit" aria-label="Move right" title="Move the pad one slot right (Ctrl+→)">→</button></p>
+              <p id="pad-kept" class="muted set-help"></p>
+              <div class="pad-actions">
+                <label class="btn" title="Give this pad another audio file; its other settings stay">Replace clip…<input id="pad-replace" type="file" accept="audio/*,.flac,.wav,.aif,.aiff,.ogg,.mp3,.m4a" data-action="sets.add-media sets.edit" class="visually-hidden" /></label>
+                <button type="button" id="pad-remove" class="btn ghost" data-action="sets.edit" title="Remove this pad from the set (Undo brings it back)">Remove pad</button>
+              </div>
+            </div>
+          </section>
+        </div>
       </section>
 
       <!-- Item / inspection view -->
@@ -607,6 +708,7 @@
       <span id="update-note" class="update-note" hidden></span>
     </footer>
 
+    <script src="setgrid.js"></script>
     <script src="app.js"></script>
   </body>
 </html>

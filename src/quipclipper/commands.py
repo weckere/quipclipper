@@ -839,13 +839,13 @@ COMMANDS: tuple[Command, ...] = (
     # --- hosted LeadStinger sets (M28): kept here, pulled and pushed by LeadStinger ---------
     Command("sets.list", "List the hosted LeadStinger sets: id, name, revision, when each "
             "was made and last changed, its tiles and bytes.", "GET", "/api/sets",
-            ui="—"),
+            ui="Sets (main navigation)"),
     Command("sets.get", "Show one hosted set: its summary, its LeadStinger manifest (one "
             "set; tiles name their clips as media/SHA256.EXT) and its media files.",
             "GET", "/api/sets/{set_id}",
             params=(Param("set_id", "str", "Set id (from sets.list).", where=PATH,
                           main=True, required=True),),
-            ui="—"),
+            ui="Sets ▸ a set (opens the set editor)"),
     Command("sets.media", "Download one of a hosted set's clips or pictures by its name "
             "(SHA256.EXT, as the manifest names it) or its bare hash.", "GET",
             "/api/sets/{set_id}/media/{media_name}",
@@ -854,21 +854,28 @@ COMMANDS: tuple[Command, ...] = (
                           main=True, required=True),
                     Param("out_dir", "str", "Folder to save into.", where=CLIENT,
                           default=".")),
-            response="file", ui="—"),
+            response="file", ui="Set editor ▸ Play (audition a pad)"),
     Command("sets.download", "Download a hosted set as a LeadStinger set file (.lsset), its "
             "clips named after their tiles, for LeadStinger's File > Import Set.", "GET",
             "/api/sets/{set_id}/lsset",
             params=(Param("set_id", "str", "Set id.", where=PATH, main=True, required=True),
                     Param("out_dir", "str", "Folder to save into.", where=CLIENT,
                           default=".")),
-            response="file", ui="—"),
+            response="file", ui="Sets ▸ Download"),
+    Command("sets.new", "Make a new, empty hosted set for the web editor (or sets.edit) to "
+            "fill (a taken name gets a number).", "POST", "/api/sets/new",
+            params=(Param("name", "str", "The set's name. Default: Set.", where=BODY,
+                          main=True),
+                    Param("columns", "int", "Pads to a row (1-12), LeadStinger's row size.",
+                          where=BODY, default=5)),
+            ui="Sets ▸ New set"),
     Command("sets.upload", "Upload a LeadStinger set file (.lsset or a zipped pack folder): "
             "each set in it becomes a new hosted set (a taken name gets a number).", "POST",
             "/api/sets",
             params=(Param("file", "str", "The set file.", where=FILE, main=True,
                           required=True),
                     Param("name", "str", "Name the set this (a file with one set only).")),
-            ui="—"),
+            ui="Sets ▸ Upload set file"),
     Command("sets.replace", "Replace a hosted set with the one set in a set file. Refused "
             "(409, with the set's revision) unless --base-revision is its revision now.",
             "PUT", "/api/sets/{set_id}",
@@ -887,7 +894,26 @@ COMMANDS: tuple[Command, ...] = (
                           required=True),
                     Param("base_revision", "int", "The revision you read and changed.",
                           required=True)),
-            destructive=True, ui="—"),
+            destructive=True, ui="Set editor ▸ Save"),
+    Command("sets.edit", "Change a hosted set as the web editor does: arrange its pads "
+            "(move, blank, unblank, remove), set a pad's title, emoji, colour, trim, volume, "
+            "gain, fades, loop and press options, add a pad or give one a new clip, rename "
+            "it. Reads the set, applies each --op in order and writes the whole manifest "
+            "back (409 when it changed since). Every field it doesn't change is kept. "
+            "Operations: move TILE slot|gap ROW:SLOT, move TILE row ROW, blank ROW:SLOT, "
+            "unblank ROW:SLOT, remove TILE, set TILE FIELD=VALUE, add media/SHA.EXT [TITLE], "
+            "file TILE media/SHA.EXT, name NAME (from 0; docs/MANUAL.md, Sets).", None, None,
+            params=(Param("set_id", "str", "Set id.", main=True, required=True),
+                    Param("op", "list[str]", "One operation (repeat for more, applied in "
+                          "order), e.g. 'move 3 slot 0:1' or 'set 2 trim_start=0.5'.",
+                          flags=("-o",), required=True),
+                    Param("base_revision", "int", "Refuse (409) unless the set is at this "
+                          "revision. Default: the revision it reads."),
+                    Param("dry_run", "bool", "Print the changed manifest; write nothing.",
+                          default=False)),
+            mode="client", destructive=True,
+            ui="Set editor: drag or Ctrl+arrow a pad, blanks, the inspector (Save writes "
+               "them)"),
     Command("sets.add-media", "Add a clip or picture to a hosted set's media, for the next "
             "sets.manifest to name (the reply gives its media/SHA256.EXT). The revision "
             "doesn't change.", "POST", "/api/sets/{set_id}/media",
@@ -896,7 +922,7 @@ COMMANDS: tuple[Command, ...] = (
                           required=True),
                     Param("ext", "str", "Its type, e.g. flac. Default: told from its "
                           "first bytes.")),
-            ui="—"),
+            ui="Set editor ▸ Add pads / Replace clip"),
     Command("sets.add-tile", "Add a tile playing an audio file at the end of a hosted set.",
             "POST", "/api/sets/{set_id}/tiles",
             params=(Param("set_id", "str", "Set id.", where=PATH, main=True, required=True),
@@ -928,18 +954,18 @@ COMMANDS: tuple[Command, ...] = (
                           required=True),
                     Param("base_revision", "int", "Refuse (409) unless the set is at this "
                           "revision.", where=BODY)),
-            ui="—"),
+            ui="Sets ▸ Rename"),
     Command("sets.duplicate", "Copy a hosted set into a new one (named NAME 2 unless "
             "--name says otherwise).", "POST", "/api/sets/{set_id}/duplicate",
             params=(Param("set_id", "str", "Set id.", where=PATH, main=True, required=True),
                     Param("name", "str", "The copy's name.", where=BODY)),
-            ui="—"),
+            ui="Sets ▸ Duplicate"),
     Command("sets.delete", "Delete a hosted set and its media.", "DELETE",
             "/api/sets/{set_id}",
             params=(Param("set_id", "str", "Set id.", where=PATH, main=True, required=True),
                     Param("base_revision", "int", "Refuse (409) unless the set is at this "
                           "revision.")),
-            destructive=True, ui="—"),
+            destructive=True, ui="Sets ▸ Delete"),
 
     # --- pairing: an app such as LeadStinger asks for access, a person lets it in ----------
     Command("pair.list", "List the apps waiting for access (pairing requests): their name, "

@@ -326,6 +326,13 @@ class SetRename(BaseModel):
     base_revision: int | None = Field(None, ge=1)
 
 
+class SetNew(BaseModel):
+    """JSON body for POST /api/sets/new (M28): an empty set for the editor to fill."""
+
+    name: str | None = Field(None, min_length=1, max_length=80)
+    columns: int = Field(5, ge=1, le=12)
+
+
 class SetDuplicate(BaseModel):
     """JSON body for POST /api/sets/{id}/duplicate (M28)."""
 
@@ -4672,6 +4679,14 @@ def create_app(settings: Settings | None = None,
                           name: str | None = Query(None, min_length=1, max_length=80)):
         """A set file (.lsset) as the body: each set in it becomes a hosted set."""
         return await _with_upload(request, lambda src: set_store.upload(src, name=name))
+
+    @app.post("/api/sets/new")
+    def sets_new(req: SetNew):
+        """A new, empty set (revision 1), for the web editor to fill."""
+        try:
+            return set_store.create(req.name, req.columns)
+        except sets_mod.SetError as exc:
+            return _set_error(exc)
 
     @app.get("/api/sets/{set_id}")
     def sets_get(set_id: str, request: Request):

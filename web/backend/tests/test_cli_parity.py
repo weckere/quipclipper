@@ -28,6 +28,7 @@ from quipclipper_web.app import (
     PlaySendRequest,
     LeadStingerQuipRequest,
     SetDuplicate,
+    SetNew,
     SetRename,
     TranscribeRequest,
     FolderTranscribeRequest,
@@ -123,6 +124,7 @@ def _wire_names(cmd: reg.Command, where: str) -> set[str]:
     ("update.settings", UpdateSettings),
     ("sets.rename", SetRename),
     ("sets.duplicate", SetDuplicate),
+    ("sets.new", SetNew),
 ])
 def test_body_params_match_request_models(cmd_id, model):
     cmd = reg.BY_ID[cmd_id]
@@ -559,3 +561,45 @@ def test_round_trip_hosted_sets(served, capsys, tmp_path):
     assert _last_json(out)["name"] == "Copy"
     code, out = _run(transport, ["sets.delete", sid], capsys)
     assert code == 0 and _last_json(out)["deleted"] == sid
+
+
+def test_round_trip_sets_new_and_edit(served, capsys, tmp_path):
+    """M28: the web set editor's actions by CLI: a new set, filled, arranged and trimmed
+    with sets.edit (the editor's own operations, setedit.py), stale writes refused."""
+    transport, _media, _clips, _video = served
+    code, out = _run(transport, ["sets.new", "Bridge", "--columns", "3"], capsys)
+    assert code == 0, out
+    sid = _last_json(out)["id"]
+    clip = tmp_path / "a.flac"
+    clip.write_bytes(b"fLaC-a")
+    code, out = _run(transport, ["sets.add-media", sid, str(clip)], capsys)
+    file = _last_json(out)["file"]
+    code, out = _run(transport, ["sets.edit", sid, "--op", f"add {file} Red Alert",
+                                 "--op", f"add {file} Engage", "--op", f"add {file}"],
+                     capsys)
+    assert code == 0 and _last_json(out)["revision"] == 2, out
+    # A dry run prints the manifest and writes nothing.
+    code, out = _run(transport, ["sets.edit", sid, "-o", "move 2 row 0", "-o",
+                                 "set 1 trim_start=0.5", "-o", "set 1 loop=on",
+                                 "--dry-run"], capsys)
+    dry = _last_json(out)
+    assert code == 0 and dry["dry_run"] and dry["revision"] == 2, out
+    the_set = dry["manifest"]["sets"][0]
+    assert the_set["rows"] == [1, 2] and the_set["tiles"][1]["trim_start"] == 0.5
+    code, out = _run(transport, ["sets.get", sid], capsys)
+    assert _last_json(out)["revision"] == 2
+    code, out = _run(transport, ["sets.edit", sid, "-o", "move 2 row 0",
+                                 "-o", "set 1 trim_start=0.5", "-o", "blank 1:0"], capsys)
+    assert code == 0 and _last_json(out)["revision"] == 3, out
+    code, out = _run(transport, ["sets.get", sid], capsys)
+    the_set = _last_json(out)["manifest"]["sets"][0]
+    assert [t.get("title") for t in the_set["tiles"]] == [None, "Red Alert", "Engage"]
+    assert (the_set["rows"], the_set["blanks"]) == ([1, 2], [[1, 0]])
+    # A stale base revision is refused; a bad operation says how to write one.
+    code, out = _run(transport, ["sets.edit", sid, "-o", "remove 0", "--base-revision", "2"],
+                     capsys)
+    assert code != 0
+    code, out = _run(transport, ["sets.edit", sid, "-o", "jump 3"], capsys)
+    assert code != 0
+    code, out = _run(transport, ["sets.edit", sid, "-o", "set 9 title=x"], capsys)
+    assert code != 0

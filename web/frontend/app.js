@@ -297,8 +297,9 @@ $("player").addEventListener("seeking", () => {
 });
 
 let currentView = "browser";  // browser | item | clips | bookmarks
-const NAV_FOR_VIEW = { browser: "library-link", item: "library-link", clips: "clips-link", bookmarks: "bookmarks-link" };
+const NAV_FOR_VIEW = { browser: "library-link", item: "library-link", clips: "clips-link", bookmarks: "bookmarks-link", sets: "sets-link" };
 function setView(view) {
+  if (view !== "sets" && window.setsStopAudio) window.setsStopAudio();  // a pad audition
   currentView = view;
   for (const id of new Set(Object.values(NAV_FOR_VIEW))) {
     const on = NAV_FOR_VIEW[view] === id;
@@ -314,6 +315,7 @@ function showBrowser() {
   $("item").hidden = true;
   $("clips-browser").hidden = true;
   $("bookmarks-browser").hidden = true;
+  $("sets-view").hidden = true;
   $("browser").hidden = false;
 }
 
@@ -322,6 +324,7 @@ function showItem() {
   $("browser").hidden = true;
   $("clips-browser").hidden = true;
   $("bookmarks-browser").hidden = true;
+  $("sets-view").hidden = true;
   $("item").hidden = false;
 }
 
@@ -333,6 +336,7 @@ function showItem() {
 //   #/search?q=…&scope=library|folder[&path=…]  dialogue search; path repeats per folder
 //   #/item?path=…&t=…[&sel=a-b][&track=N]  the workspace, seeked to t, a-b selected
 //   #/bookmarks   #/clips?folder=…   #/nowplaying (what Jellyfin is playing)
+//   #/sets   #/sets/<id>                   the hosted LeadStinger sets, one in the editor (M28)
 // Each view's section in index.html lists its routes in data-route, and
 // test_frontend_routes.py checks this table against them. The server builds the same
 // links for the CLI and Hermes (web/backend/quipclipper_web/deeplinks.py): keep the encoders
@@ -344,6 +348,7 @@ const ROUTES = {
   item: "item",
   bookmarks: "bookmarks-browser",
   clips: "clips-browser",
+  sets: "sets-view",
 };
 
 // encodeURIComponent, but / and : stay as they are (a fragment may hold them), so a path
@@ -374,9 +379,12 @@ function itemRoute(path, { t, sel, track } = {}) {
 
 /** {view, params} for a hash, or null when it isn't one of ours. */
 function parseRoute(hash) {
-  const m = /^#\/([a-z]+)(?:\?(.*))?$/.exec(hash || "");
-  if (!m || !Object.hasOwn(ROUTES, m[1])) return null;
-  return { view: m[1], params: new URLSearchParams(m[2] || "") };
+  // #/sets/<id> names a set in the path (M28); no other view takes a path segment.
+  const m = /^#\/([a-z]+)(?:\/([0-9a-f]{16}))?(?:\?(.*))?$/.exec(hash || "");
+  if (!m || !Object.hasOwn(ROUTES, m[1]) || (m[2] && m[1] !== "sets")) return null;
+  const params = new URLSearchParams(m[3] || "");
+  if (m[2]) params.set("id", m[2]);
+  return { view: m[1], params };
 }
 
 const routeLink = (hash) => location.origin + location.pathname + hash;
@@ -441,6 +449,10 @@ async function applyRoute(hash, { focus = false } = {}) {
         break;
       case "nowplaying":
         await jumpToNowPlaying();
+        break;
+      case "sets":
+        if (p.get("id")) await openSet(p.get("id"), { fromLink: true });
+        else await browseSets();
         break;
     }
   } finally {
@@ -5974,6 +5986,7 @@ function showClips() {
   $("browser").hidden = true;
   $("item").hidden = true;
   $("bookmarks-browser").hidden = true;
+  $("sets-view").hidden = true;
   $("clips-browser").hidden = false;
 }
 
@@ -6114,6 +6127,7 @@ function showBookmarksBrowser() {
   $("browser").hidden = true;
   $("item").hidden = true;
   $("clips-browser").hidden = true;
+  $("sets-view").hidden = true;
   $("bookmarks-browser").hidden = false;
 }
 
@@ -7866,10 +7880,1043 @@ async function loadStatus() {
 }
 
 // The skip link goes to whatever the page is showing: the workspace, the results, the list.
+// --- hosted LeadStinger sets: the list and the set editor (M28) --------------------
+//
+// #/sets lists the sets this server keeps for LeadStinger (sets.list); #/sets/<id> opens
+// one in the editor, a board laid out as LeadStinger lays out its own (rows of pads, blank
+// slots), an inspector for the selected pad and Web Audio auditions. Every change is an
+// operation of setgrid.js (the same as the CLI's sets.edit), applied to the manifest as the
+// server gave it, so fields the editor doesn't know go back untouched. Nothing is written
+// until Save (sets.manifest, naming the revision it was read at); a set changed elsewhere
+// meanwhile is a 409, and the editor shows what would be lost and asks (D-157).
+
+const SG = window.SetGrid;
+const SETS_MAX_SLOT = 256;
+const setEd = {
+  id: null,            // the open set's id
+  revision: 0,         // the revision its manifest was read at (base_revision of a Save)
+  history: [],         // [{label, manifest}], the first the manifest as read
+  at: 0,               // history index on screen
+  savedAt: 0,          // history index that matches the server (-1: none does)
+  sel: null,           // {kind: "pad", tile} | {kind: "blank", row, at}
+  focus: null,         // [row, slot] of the board's roving tab stop
+  pending: new Map(),  // media name -> Blob uploaded this session (re-sent if pruned)
+  list: [],            // the sets' summaries, for the sidebar
+  locked: false,
+  dragFrom: null,
+};
+
+const setManifest = () => setEd.history[setEd.at].manifest;
+const theSet = () => setManifest().sets[0];
+const setDirty = () => setEd.at !== setEd.savedAt;
+
+function showSets() {
+  setView("sets");
+  stopPlayer();
+  $("browser").hidden = true;
+  $("item").hidden = true;
+  $("clips-browser").hidden = true;
+  $("bookmarks-browser").hidden = true;
+  $("sets-view").hidden = false;
+}
+
+/** Opening another set drops the unsaved changes of the one open: ask first. (Going to
+ *  another view keeps them: the editor is as it was when you come back.) */
+function setsMayLeave() {
+  if (!setEd.id || !setDirty()) return true;
+  return confirm(`“${theSet().name}” has unsaved changes. Drop them?`);
+}
+window.setsStopAudio = () => setsAuditionStop();
+
+window.addEventListener("beforeunload", (e) => {
+  if (currentView === "sets" && setEd.id && setDirty()) { e.preventDefault(); e.returnValue = ""; }
+});
+
+async function browseSets() {
+  const had = document.activeElement;
+  setRoute(routeHash("sets"));
+  showSets();
+  setsAuditionStop();
+  if (setEd.id && !setDirty()) setEd.id = null;
+  $("set-editor").hidden = true;
+  $("sets-list-pane").hidden = false;
+  $("set-crumb").textContent = "";
+  const list = $("sets-entries");
+  list.innerHTML = "";
+  $("sets-empty").hidden = true;
+  $("sets-count").textContent = "";
+  $("sets-status").textContent = setEd.id ? `“${theSet().name}” has unsaved changes: open it to save them.` : "";
+  let data;
+  try {
+    data = await getJSON("/api/sets");
+  } catch (err) {
+    list.innerHTML = `<li class="error">Could not load the sets: ${escapeHtml(err.message)}</li>`;
+    return;
+  }
+  setEd.list = data.sets;
+  $("sets-count").textContent = plural(data.sets.length, "set");
+  $("sets-empty").hidden = data.sets.length > 0;
+  for (const s of data.sets) list.appendChild(setsRow(s));
+  refocus(had, $("sets-title"));
+}
+
+function setsRow(s) {
+  const li = el("li", { className: "entry set-entry" });
+  const open = el("button", { className: "entry-main", title: `Open “${s.name}” in the set editor` });
+  open.dataset.action = "sets.get";
+  open.innerHTML = `<span class="set-swatch" aria-hidden="true"></span><span class="label"><strong>${escapeHtml(s.name)}</strong>`
+    + `<span class="muted set-entry-meta">${plural(s.tiles, "pad")} · ${fmtSize(s.bytes)} · changed ${escapeHtml(fmtWhen(s.updated))} · revision ${s.revision}</span></span>`;
+  open.onclick = () => openSet(s.id);
+  const acts = el("span", { className: "set-entry-actions" });
+  const dl = el("a", { className: "link-btn", title: `Download “${s.name}” as a LeadStinger set file (.lsset)`, text: "Download",
+    href: `/api/sets/${encodeURIComponent(s.id)}/lsset`, download: "" });
+  dl.dataset.action = "sets.download";
+  const dup = el("button", { className: "link-btn", title: `Make a copy of “${s.name}”`, text: "Duplicate" });
+  dup.dataset.action = "sets.duplicate";
+  dup.onclick = () => setsAct(postJSON(`/api/sets/${encodeURIComponent(s.id)}/duplicate`, {}), (r) => `Made “${r.name}”.`);
+  const ren = el("button", { className: "link-btn", title: `Rename “${s.name}”`, text: "Rename" });
+  ren.dataset.action = "sets.rename";
+  ren.onclick = () => {
+    const name = prompt("New name for the set:", s.name);
+    if (name == null || !name.trim() || name.trim() === s.name) return;
+    setsAct(postJSON(`/api/sets/${encodeURIComponent(s.id)}/rename`, { name: name.trim() }), (r) => `Renamed to “${r.name}”.`);
+  };
+  const del = el("button", { className: "link-btn danger-link", title: `Delete “${s.name}” and its clips from this server (asks first)`, text: "Delete" });
+  del.dataset.action = "sets.delete";
+  del.onclick = () => {
+    if (!confirm(`Delete “${s.name}” (${plural(s.tiles, "pad")}) from this server? Its clips go too; a copy in LeadStinger stays.`)) return;
+    setsAct(apiFetch(`/api/sets/${encodeURIComponent(s.id)}`, { method: "DELETE" }).then(setsReply), () => `Deleted “${s.name}”.`);
+  };
+  acts.append(dl, dup, ren, del);
+  li.append(open, acts);
+  return li;
+}
+
+async function setsReply(resp) {
+  if (!resp.ok) {
+    let detail = `${resp.status}`;
+    let body = null;
+    try { body = await resp.json(); detail = body.detail || detail; } catch {}
+    throw Object.assign(new Error(typeof detail === "string" ? detail : JSON.stringify(detail)),
+      { status: resp.status, body });
+  }
+  return resp.json();
+}
+
+/** Run a list action, say how it went, and list the sets again. */
+async function setsAct(promise, said) {
+  const status = $("sets-status");
+  status.textContent = "Working…";
+  try {
+    const r = await promise;
+    await browseSets();
+    status.textContent = said(r);
+    announce(status.textContent);
+  } catch (err) {
+    status.textContent = `Couldn't do that: ${err.message}`;
+    announce(status.textContent);
+  }
+}
+
+$("sets-link").onclick = () => browseSets();
+$("sets-home").onclick = () => browseSets();
+$("sets-back-lib").onclick = () => browse(null);
+$("sets-new").onclick = async () => {
+  try {
+    const made = await postJSON("/api/sets/new", {});
+    await openSet(made.id);
+    announce(`Made the set “${made.name}”.`);
+  } catch (err) {
+    $("sets-status").textContent = `Couldn't make a set: ${err.message}`;
+  }
+};
+$("sets-upload").onchange = async (e) => {
+  const file = e.target.files[0];
+  e.target.value = "";
+  if (!file) return;
+  setsAct(apiFetch("/api/sets", { method: "POST", headers: { "Content-Type": "application/octet-stream" }, body: file })
+    .then(setsReply), (r) => `Uploaded ${r.sets.map((s) => `“${s.name}”`).join(", ")}.`
+      + (r.warnings.length ? ` ${r.warnings.join(" ")}` : ""));
+};
+
+// --- the editor ------------------------------------------------------------------------
+
+async function openSet(id, { fromLink = false } = {}) {
+  if (setEd.id && setEd.id !== id && !setsMayLeave()) return;
+  setRoute(`#/sets/${id}`);
+  showSets();
+  setsAuditionStop();
+  if (setEd.id === id && setDirty()) {  // back to unsaved changes: as they were
+    $("sets-list-pane").hidden = true;
+    $("set-editor").hidden = false;
+    setsRender();
+    setsSidebar();
+    $("set-name").focus();
+    return;
+  }
+  let got;
+  try {
+    got = await getJSON(`/api/sets/${encodeURIComponent(id)}`);
+  } catch (err) {
+    if (fromLink) {
+      await browseSets();
+      $("sets-status").textContent = `Couldn't open that set (${err.message}).`;
+      return;
+    }
+    throw err;
+  }
+  setsLoad(got);
+  $("sets-list-pane").hidden = true;
+  $("set-editor").hidden = false;
+  setsSidebar();
+  getJSON("/api/sets").then((d) => { setEd.list = d.sets; setsSidebar(); }).catch(() => {});
+  $("set-name").focus();
+}
+
+/** Take a set as the server gave it: a fresh history, nothing selected. */
+function setsLoad(got) {
+  setEd.id = got.id;
+  setEd.revision = got.revision;
+  setEd.history = [{ label: "as read", manifest: got.manifest }];
+  setEd.at = 0;
+  setEd.savedAt = 0;
+  setEd.sel = null;
+  setEd.focus = null;
+  setEd.locked = !!got.manifest.sets[0].locked;
+  $("set-conflict").hidden = true;
+  $("set-error").hidden = true;
+  $("set-locked").hidden = !setEd.locked;
+  setsRender();
+}
+
+function setsSidebar() {
+  const ul = $("set-side-list");
+  ul.innerHTML = "";
+  for (const s of setEd.list) {
+    const b = el("button", { className: "set-side-item", title: `Open “${s.name}”`, text: s.name });
+    b.dataset.action = "sets.get";
+    if (s.id === setEd.id) b.setAttribute("aria-current", "page");
+    b.onclick = () => openSet(s.id);
+    const li = el("li");
+    li.appendChild(b);
+    ul.appendChild(li);
+  }
+}
+
+/** Apply one setgrid.js operation as an undoable step. Returns false when it can't apply. */
+function setsDo(op, label) {
+  if (setEd.locked) return false;
+  let next;
+  try {
+    next = SG.apply(setManifest(), op);
+  } catch (err) {
+    if (!(err instanceof SG.EditError)) throw err;
+    setsError(err.message);
+    return false;
+  }
+  setEd.history.splice(setEd.at + 1);
+  if (setEd.savedAt > setEd.at) setEd.savedAt = -1;  // the saved state is no longer reachable
+  setEd.history.push({ label, manifest: next });
+  setEd.at++;
+  $("set-error").hidden = true;
+  setsRender();
+  return true;
+}
+
+function setsError(msg) {
+  $("set-error").textContent = msg;
+  $("set-error").hidden = false;
+  announce(msg);
+}
+
+function setsUndo(step) {
+  const to = setEd.at + step;
+  if (to < 0 || to >= setEd.history.length) return;
+  const label = step < 0 ? setEd.history[setEd.at].label : setEd.history[to].label;
+  setEd.at = to;
+  setsRender();
+  announce(`${step < 0 ? "Undid" : "Redid"}: ${label}`);
+}
+$("set-undo").onclick = () => setsUndo(-1);
+$("set-redo").onclick = () => setsUndo(1);
+
+const padName = (tile, i) => (tile.title || "").trim() || `Pad ${i + 1}`;
+
+/** Draw the board, the toolbar's state and the inspector from the manifest on screen. */
+function setsRender() {
+  const s = theSet();
+  const grid = SG.gridOf(s);
+  $("set-name").textContent = s.name;
+  $("set-crumb").textContent = ` / ${s.name}`;
+  const cols = SG.columnsOf(s);
+  $("set-meta").textContent = `${plural(s.tiles.length, "pad")} · ${cols} to a row · revision ${setEd.revision}`;
+  // Keep the selection pointing at something that still exists.
+  if (setEd.sel && setEd.sel.kind === "pad" && setEd.sel.tile >= s.tiles.length) setEd.sel = null;
+  if (setEd.sel && setEd.sel.kind === "blank" && (grid[setEd.sel.row] || [])[setEd.sel.at] !== null) setEd.sel = null;
+  const board = $("set-board");
+  const hadFocus = board.contains(document.activeElement);
+  board.innerHTML = "";
+  board.classList.toggle("locked", setEd.locked);
+  if (!setEd.focus || !(grid[setEd.focus[0]] && setEd.focus[1] < grid[setEd.focus[0]].length)) {
+    setEd.focus = grid.length ? [0, 0] : null;
+  }
+  const pad = setEd.sel && setEd.sel.kind === "pad" ? SG.find(grid, setEd.sel.tile) : null;
+  if (pad) setEd.focus = pad;
+  board.appendChild(setsRowGap(0));
+  grid.forEach((row, r) => {
+    const line = el("div", { className: "pad-row", role: "row" });
+    line.style.setProperty("--slots", Math.max(cols, row.length));
+    row.forEach((slot, a) => line.appendChild(slot === null ? setsBlankCell(r, a) : setsPadCell(s.tiles[slot], slot, r, a)));
+    const end = el("div", { className: "row-end", "aria-hidden": "true" });
+    setsDropTarget(end, () => ({ kind: "gap", row: r, at: SETS_MAX_SLOT }));
+    line.appendChild(end);
+    board.appendChild(line);
+    board.appendChild(setsRowGap(r + 1));
+  });
+  if (!grid.length) {
+    board.appendChild(el("p", { className: "muted set-empty", text: setEd.locked ? "No pads." : "No pads yet: Add pads… picks audio files, or drop them here." }));
+  }
+  setsTabStop(hadFocus);
+  // Toolbar.
+  const dirty = setDirty();
+  const changes = setsChanges();
+  $("set-undo").disabled = setEd.at === 0;
+  $("set-redo").disabled = setEd.at >= setEd.history.length - 1;
+  $("set-save").disabled = !dirty || setEd.locked;
+  $("set-dirty").textContent = dirty ? `Unsaved: ${plural(changes.length || 1, "change")}` : "Saved";
+  const sel = setEd.sel;
+  for (const id of ["set-blank", "set-unblank", "set-newrow", "set-rename"]) $(id).disabled = setEd.locked;
+  $("set-blank").disabled ||= !sel;
+  $("set-unblank").disabled ||= !sel || sel.kind !== "blank";
+  $("set-newrow").disabled ||= !sel || sel.kind !== "pad";
+  $("set-add").disabled = setEd.locked;
+  setsInspector();
+}
+
+/** What Save would write that the server hasn't got: the steps since the saved one. */
+function setsChanges() {
+  if (setEd.savedAt < 0) return setEd.history.slice(1, setEd.at + 1).map((h) => h.label);
+  const [a, b] = setEd.savedAt <= setEd.at ? [setEd.savedAt, setEd.at] : [setEd.at, setEd.savedAt];
+  return setEd.history.slice(a + 1, b + 1).map((h) => (setEd.savedAt > setEd.at ? `undo: ${h.label}` : h.label));
+}
+
+function setsSlotLabel(r, a) { return `row ${r + 1}, slot ${a + 1}`; }
+
+function setsPadCell(tile, i, r, a) {
+  const color = SG.COLORS.includes(tile.color) ? tile.color : "blue";
+  const selected = setEd.sel && setEd.sel.kind === "pad" && setEd.sel.tile === i;
+  const flags = [tile.loop && "loop", SG.pressOf(tile).hold && "hold", tile.muted && "muted",
+    (tile.trim_start || tile.trim_end != null) && "trimmed"].filter(Boolean);
+  const cell = el("div", {
+    className: "pad" + (selected ? " selected" : "") + (tile.file ? "" : " action"),
+    role: "gridcell", tabindex: "-1", "aria-selected": selected ? "true" : "false",
+    title: `${padName(tile, i)}: click to edit, double-click to play, drag to move`,
+    "aria-label": `${padName(tile, i)}, ${setsSlotLabel(r, a)}${flags.length ? `, ${flags.join(", ")}` : ""}`,
+  });
+  cell.dataset.row = r;
+  cell.dataset.at = a;
+  cell.style.setProperty("--pad", SG.COLOR_FILL[color]);
+  cell.innerHTML = `<span class="pad-title">${tile.emoji ? `<span class="pad-emoji">${escapeHtml(tile.emoji)}</span> ` : ""}${escapeHtml(padName(tile, i))}</span>`
+    + `<span class="pad-flags" aria-hidden="true">${flags.map((f) => `<span>${f}</span>`).join("")}</span>`
+    + `<span class="pad-progress" aria-hidden="true"></span>`;
+  if (setsAud.tile === i && setsAud.node) cell.classList.add("playing");
+  cell.addEventListener("click", () => setsSelect({ kind: "pad", tile: i }, [r, a]));
+  cell.addEventListener("dblclick", () => setsAudition(i));
+  if (!setEd.locked) {
+    cell.draggable = true;
+    cell.addEventListener("dragstart", (e) => {
+      setEd.dragFrom = i;
+      e.dataTransfer.effectAllowed = "move";
+      e.dataTransfer.setData("text/plain", padName(tile, i));
+      cell.classList.add("dragging");
+    });
+    cell.addEventListener("dragend", () => { setEd.dragFrom = null; cell.classList.remove("dragging"); setsClearDrop(); });
+    // Over a pad: the gap before it (its left half) or after it (its right half).
+    setsDropTarget(cell, (e) => {
+      const rect = cell.getBoundingClientRect();
+      const after = e.clientX > rect.left + rect.width / 2;
+      cell.classList.toggle("drop-after", after);
+      cell.classList.toggle("drop-before", !after);
+      return { kind: "gap", row: r, at: after ? a + 1 : a };
+    }, true);
+  }
+  return cell;
+}
+
+function setsBlankCell(r, a) {
+  const selected = setEd.sel && setEd.sel.kind === "blank" && setEd.sel.row === r && setEd.sel.at === a;
+  const cell = el("div", {
+    className: "pad-blank" + (selected ? " selected" : ""), role: "gridcell", tabindex: "-1",
+    "aria-selected": selected ? "true" : "false", title: "A blank slot: drop a pad here to fill it",
+    "aria-label": `Blank, ${setsSlotLabel(r, a)}`,
+  });
+  cell.dataset.row = r;
+  cell.dataset.at = a;
+  cell.addEventListener("click", () => setsSelect({ kind: "blank", row: r, at: a }, [r, a]));
+  setsDropTarget(cell, () => ({ kind: "slot", row: r, at: a }));
+  return cell;
+}
+
+/** A band between rows (and above the first, below the last): a drop there is a new row. */
+function setsRowGap(r) {
+  const gap = el("div", { className: "row-gap", "aria-hidden": "true" });
+  setsDropTarget(gap, () => ({ kind: "row", row: r }));
+  return gap;
+}
+
+function setsClearDrop() {
+  for (const n of $("set-board").querySelectorAll(".drop-over, .drop-before, .drop-after")) {
+    n.classList.remove("drop-over", "drop-before", "drop-after");
+  }
+}
+
+/** Make `node` a drop target: `placeAt(event)` says where (in the grid as it is now). Pads
+ *  dragged on the board move there; audio files dropped from elsewhere become new pads. */
+function setsDropTarget(node, placeAt, isPad = false) {
+  node.addEventListener("dragover", (e) => {
+    if (setEd.locked) return;
+    const files = e.dataTransfer.types.includes("Files");
+    if (setEd.dragFrom === null && !files) return;
+    e.preventDefault();
+    e.stopPropagation();
+    setsClearDrop();
+    if (setEd.dragFrom !== null) placeAt(e);
+    if (!isPad || files) node.classList.add("drop-over");
+  });
+  node.addEventListener("dragleave", () => node.classList.remove("drop-over", "drop-before", "drop-after"));
+  node.addEventListener("drop", (e) => {
+    if (setEd.locked) return;
+    e.preventDefault();
+    e.stopPropagation();
+    setsClearDrop();
+    if (e.dataTransfer.files.length && setEd.dragFrom === null) { setsAddFiles([...e.dataTransfer.files]); return; }
+    const from = setEd.dragFrom;
+    setEd.dragFrom = null;
+    if (from === null) return;
+    const grid = SG.gridOf(theSet());
+    const to = SG.placeAfterTake(grid, from, placeAt(e));
+    setsMove(from, to);
+  });
+}
+$("set-board").addEventListener("dragover", (e) => {
+  if (!setEd.locked && e.dataTransfer.types.includes("Files")) e.preventDefault();
+});
+$("set-board").addEventListener("drop", (e) => {
+  e.preventDefault();
+  if (!setEd.locked && e.dataTransfer.files.length) setsAddFiles([...e.dataTransfer.files]);
+});
+
+function setsMove(i, to) {
+  const name = padName(theSet().tiles[i], i);
+  if (!setsDo({ op: "move", tile: i, to }, `move “${name}”`)) return;
+  const idx = setsIndexAfterMove(i, to);
+  setEd.sel = idx === null ? null : { kind: "pad", tile: idx };
+  setEd.focus = idx === null ? setEd.focus : SG.find(SG.gridOf(theSet()), idx);
+  setsRender();
+  setsFocusCell();
+  const [r, a] = setEd.focus || [0, 0];
+  announce(`Moved ${name} to ${setsSlotLabel(r, a)}.`);
+}
+
+/** Where a moved tile ends up: replay the move on index stand-ins. */
+function setsIndexAfterMove(i, to) {
+  const prev = setEd.history[setEd.at - 1].manifest.sets[0];
+  const probe = { ...prev, tiles: prev.tiles.map((_, k) => ({ k })) };
+  const moved = SG.apply({ sets: [probe] }, { op: "move", tile: i, to }).sets[0];
+  const idx = moved.tiles.findIndex((t) => t.k === i);
+  return idx >= 0 ? idx : null;
+}
+
+function setsSelect(sel, focus) {
+  setEd.sel = sel;
+  if (focus) setEd.focus = focus;
+  setsRender();
+  setsFocusCell();
+}
+
+/** The board is one tab stop (a roving tabindex): the slot in setEd.focus. */
+function setsTabStop(focus) {
+  if (!setEd.focus) return;
+  const [r, a] = setEd.focus;
+  const cell = $("set-board").querySelector(`[data-row="${r}"][data-at="${a}"]`);
+  for (const c of $("set-board").querySelectorAll("[role=gridcell]")) c.tabIndex = c === cell ? 0 : -1;
+  if (cell && focus) cell.focus();
+}
+const setsFocusCell = () => setsTabStop(true);
+
+// Keyboard on the board: arrows move the focus, Ctrl/⌘+arrows move the pad (LeadStinger's
+// row_move), Enter edits, Space plays, B a blank before, R a new row, Delete a blank out.
+$("set-board").addEventListener("keydown", (e) => {
+  const cell = e.target.closest("[role=gridcell]");
+  if (!cell) return;
+  const r = +cell.dataset.row, a = +cell.dataset.at;
+  const grid = SG.gridOf(theSet());
+  const slot = grid[r][a];
+  const arrows = ["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown"];
+  if (arrows.includes(e.key) && (e.ctrlKey || e.metaKey)) {
+    e.preventDefault();
+    if (slot !== null && !setEd.locked) setsKeyMove(slot, e.key);
+    return;
+  }
+  if (arrows.includes(e.key) && !e.altKey) {
+    e.preventDefault();
+    let [nr, na] = [r, a];
+    if (e.key === "ArrowLeft") na = Math.max(a - 1, 0);
+    if (e.key === "ArrowRight") na = Math.min(a + 1, grid[r].length - 1);
+    if (e.key === "ArrowUp" && r > 0) { nr = r - 1; na = Math.min(a, grid[nr].length - 1); }
+    if (e.key === "ArrowDown" && r < grid.length - 1) { nr = r + 1; na = Math.min(a, grid[nr].length - 1); }
+    setEd.focus = [nr, na];
+    setsFocusCell();
+    return;
+  }
+  if (e.key === "Home" || e.key === "End") {
+    e.preventDefault();
+    setEd.focus = [r, e.key === "Home" ? 0 : grid[r].length - 1];
+    setsFocusCell();
+    return;
+  }
+  if (e.ctrlKey || e.metaKey || e.altKey) return;
+  if (e.key === "Enter") {
+    e.preventDefault();
+    setsSelect(slot === null ? { kind: "blank", row: r, at: a } : { kind: "pad", tile: slot }, [r, a]);
+    if (slot !== null) $("pad-title").focus();
+  } else if (e.key === " ") {
+    e.preventDefault();
+    if (slot !== null) setsAudition(slot);
+  } else if (e.key === "b" || e.key === "B") {
+    e.preventDefault();
+    setsBlankBefore(r, a);
+  } else if ((e.key === "r" || e.key === "R") && slot !== null) {
+    e.preventDefault();
+    setsMove(slot, { kind: "row", row: r + 1 });
+  } else if ((e.key === "Delete" || e.key === "Backspace") && slot === null) {
+    e.preventDefault();
+    setsUnblank(r, a);
+  }
+});
+
+function setsKeyMove(i, key) {
+  const to = SG.rowMove(SG.gridOf(theSet()), i, key);
+  if (!to) { announce("It can't go further that way."); return; }
+  setsMove(i, to);
+}
+
+function setsBlankBefore(r, a) {
+  if (setsDo({ op: "blank", row: r, at: a }, `blank in ${setsSlotLabel(r, a)}`)) {
+    setEd.sel = { kind: "blank", row: r, at: a };
+    setEd.focus = [r, a];
+    setsRender();
+    setsFocusCell();
+    announce(`Blank slot added at ${setsSlotLabel(r, a)}.`);
+  }
+}
+
+function setsUnblank(r, a) {
+  if (setsDo({ op: "unblank", row: r, at: a }, `blank out of ${setsSlotLabel(r, a)}`)) {
+    setEd.sel = null;
+    setsRender();
+    setsFocusCell();
+    announce("Blank slot removed.");
+  }
+}
+
+$("set-blank").onclick = () => {
+  const sel = setEd.sel;
+  if (!sel) return;
+  const at = sel.kind === "pad" ? SG.find(SG.gridOf(theSet()), sel.tile) : [sel.row, sel.at];
+  if (at) setsBlankBefore(at[0], at[1]);
+};
+$("set-unblank").onclick = () => { if (setEd.sel && setEd.sel.kind === "blank") setsUnblank(setEd.sel.row, setEd.sel.at); };
+$("set-newrow").onclick = () => {
+  if (!setEd.sel || setEd.sel.kind !== "pad") return;
+  const at = SG.find(SG.gridOf(theSet()), setEd.sel.tile);
+  if (at) setsMove(setEd.sel.tile, { kind: "row", row: at[0] + 1 });
+};
+for (const b of document.querySelectorAll(".pad-move")) {
+  b.onclick = () => { if (setEd.sel && setEd.sel.kind === "pad") setsKeyMove(setEd.sel.tile, b.dataset.key); };
+}
+$("set-rename").onclick = () => {
+  const name = prompt("New name for the set (saved with Save):", theSet().name);
+  if (name == null || !name.trim() || name.trim() === theSet().name) return;
+  setsDo({ op: "name", value: name.trim() }, `rename to “${name.trim()}”`);
+};
+
+// Ctrl/⌘+S saves, Ctrl/⌘+Z undoes, Ctrl/⌘+Shift+Z (or Ctrl+Y) redoes, while the editor is open.
+document.addEventListener("keydown", (e) => {
+  if (currentView !== "sets" || !setEd.id || !(e.ctrlKey || e.metaKey) || e.altKey) return;
+  const k = e.key.toLowerCase();
+  if (k === "s") { e.preventDefault(); if (setDirty()) setsSave(); return; }
+  const t = e.target;
+  if (t && (t.isContentEditable || /^(INPUT|TEXTAREA)$/.test(t.tagName)) && t.type !== "range" && t.type !== "checkbox") return;
+  if (k === "z") { e.preventDefault(); setsUndo(e.shiftKey ? 1 : -1); }
+  else if (k === "y") { e.preventDefault(); setsUndo(1); }
+});
+
+// --- adding pads and clips ---------------------------------------------------------------
+
+/** Upload one clip to the set's media (sets.add-media): its media/<sha256>.<ext> name. It
+ *  is named by the manifest only at the next Save, so the Blob is kept to send again if the
+ *  server pruned it meanwhile (another writer's save removes media no manifest names). */
+async function setsUploadClip(file) {
+  const ext = (file.name.match(/\.([a-z0-9]{1,8})$/i) || [])[1];
+  const qs = ext ? `?ext=${encodeURIComponent(ext.toLowerCase())}` : "";
+  const resp = await apiFetch(`/api/sets/${encodeURIComponent(setEd.id)}/media${qs}`, {
+    method: "POST", headers: { "Content-Type": "application/octet-stream" }, body: file,
+  });
+  const got = await setsReply(resp);
+  setEd.pending.set(got.file, { blob: file, ext: ext ? ext.toLowerCase() : null });
+  return got.file;
+}
+
+const titleOf = (name) => name.replace(/\.[^.]+$/, "").replace(/[_]+/g, " ").trim();
+
+async function setsAddFiles(files) {
+  const audio = files.filter((f) => /^audio\//.test(f.type) || /\.(flac|wav|aiff?|ogg|mp3|m4a)$/i.test(f.name));
+  if (!audio.length) { setsError("Those aren't audio files (FLAC, WAV, AIFF, Ogg, MP3 or M4A)."); return; }
+  $("set-dirty").textContent = `Uploading ${plural(audio.length, "clip")}…`;
+  let added = 0;
+  for (const f of audio) {
+    try {
+      const file = await setsUploadClip(f);
+      if (setsDo({ op: "add", file, title: titleOf(f.name) }, `add “${titleOf(f.name)}”`)) added++;
+    } catch (err) {
+      setsError(`Couldn't add ${f.name}: ${err.message}`);
+    }
+  }
+  if (added) {
+    const i = theSet().tiles.length - 1;
+    setsSelect({ kind: "pad", tile: i }, SG.find(SG.gridOf(theSet()), i));
+    announce(`Added ${plural(added, "pad")}; Save to keep them.`);
+  }
+  setsRender();
+}
+$("set-add").onchange = (e) => { const files = [...e.target.files]; e.target.value = ""; if (files.length) setsAddFiles(files); };
+$("pad-replace").onchange = async (e) => {
+  const f = e.target.files[0];
+  e.target.value = "";
+  if (!f || !setEd.sel || setEd.sel.kind !== "pad") return;
+  const i = setEd.sel.tile;
+  try {
+    const file = await setsUploadClip(f);
+    setsDo({ op: "file", tile: i, file }, `new clip for “${padName(theSet().tiles[i], i)}”`);
+  } catch (err) {
+    setsError(`Couldn't use ${f.name}: ${err.message}`);
+  }
+};
+$("pad-remove").onclick = () => {
+  if (!setEd.sel || setEd.sel.kind !== "pad") return;
+  const i = setEd.sel.tile;
+  const name = padName(theSet().tiles[i], i);
+  setsAuditionStop();
+  if (setsDo({ op: "remove", tile: i }, `remove “${name}”`)) {
+    setEd.sel = null;
+    setsRender();
+    $("set-board").focus();
+    setsFocusCell();
+    announce(`Removed ${name}. Undo brings it back.`);
+  }
+};
+
+// --- saving ------------------------------------------------------------------------------
+
+async function setsPut(base) {
+  const body = JSON.stringify(setManifest());
+  return apiFetch(`/api/sets/${encodeURIComponent(setEd.id)}/manifest?base_revision=${base}`, {
+    method: "PUT", headers: { "Content-Type": "application/json" }, body,
+  });
+}
+
+/** Save the whole manifest, naming the revision it was read at. A 409 (changed elsewhere)
+ *  shows what would be lost and asks; a 422 for a clip the server pruned sends the clips
+ *  this session added again and tries once more. */
+async function setsSave({ base = setEd.revision } = {}) {
+  $("set-save").disabled = true;
+  $("set-dirty").textContent = "Saving…";
+  try {
+    let resp = await setsPut(base);
+    if (resp.status === 422 && setEd.pending.size) {
+      for (const { blob, ext } of setEd.pending.values()) {
+        const qs = ext ? `?ext=${ext}` : "";
+        await setsReply(await apiFetch(`/api/sets/${encodeURIComponent(setEd.id)}/media${qs}`, {
+          method: "POST", headers: { "Content-Type": "application/octet-stream" }, body: blob,
+        }));
+      }
+      resp = await setsPut(base);
+    }
+    if (resp.status === 409) {
+      const body = await resp.json().catch(() => ({}));
+      setsConflict(body.revision);
+      return;
+    }
+    const summary = await setsReply(resp);
+    setEd.revision = summary.revision;
+    setEd.savedAt = setEd.at;
+    // The server may number a taken name: show the name it kept.
+    if (summary.name !== theSet().name) setEd.history[setEd.at].manifest.sets[0].name = summary.name;
+    setEd.pending.clear();
+    $("set-conflict").hidden = true;
+    setsRender();
+    announce(`Saved “${summary.name}”, revision ${summary.revision}.`);
+  } catch (err) {
+    setsError(`Couldn't save: ${err.message}`);
+    setsRender();
+  }
+}
+$("set-save").onclick = () => setsSave();
+
+function setsConflict(revision) {
+  const changes = setsChanges();
+  $("set-conflict-text").textContent = `This set was changed somewhere else (it is at revision ${revision ?? "?"} now; you read revision ${setEd.revision}). `
+    + "Nothing was saved. Your unsaved changes are still here:";
+  const ul = $("set-conflict-changes");
+  ul.innerHTML = "";
+  for (const c of changes) ul.appendChild(el("li", { text: c }));
+  $("set-conflict").hidden = false;
+  $("set-conflict").dataset.revision = revision ?? "";
+  setsRender();
+  $("set-conflict-reload").focus();
+}
+$("set-conflict-reload").onclick = async () => {
+  const n = setsChanges().length;
+  if (n && !confirm(`Drop your ${plural(n, "unsaved change")} and load the set as it is now?`)) return;
+  try {
+    setsLoad(await getJSON(`/api/sets/${encodeURIComponent(setEd.id)}`));
+    announce("Loaded the set as it is now.");
+    $("set-name").focus();
+  } catch (err) {
+    setsError(`Couldn't load it: ${err.message}`);
+  }
+};
+$("set-conflict-overwrite").onclick = async () => {
+  if (!confirm("Save your version over the one on the server? The other change is lost (it may still be in LeadStinger).")) return;
+  try {
+    const now = await getJSON(`/api/sets/${encodeURIComponent(setEd.id)}`);
+    await setsSave({ base: now.revision });
+  } catch (err) {
+    setsError(`Couldn't save: ${err.message}`);
+  }
+};
+$("set-conflict-keep").onclick = () => { $("set-conflict").hidden = true; $("set-save").focus(); };
+
+// --- the inspector -----------------------------------------------------------------------
+
+const PAD_KNOWN = new Set(["file", "title", "emoji", "color", "mode", "hold", "pausable", "one_shot",
+  "loop", "volume", "muted", "gain_db", "fade_in", "fade_out", "trim_start", "trim_end"]);
+
+function setsInspector() {
+  const sel = setEd.sel;
+  const on = sel && sel.kind === "pad";
+  $("pad-none").hidden = !!on;
+  $("pad-form").hidden = !on;
+  if (!on) { $("pad-heading").textContent = "PAD"; setsWave(null); return; }
+  const i = sel.tile;
+  const t = theSet().tiles[i];
+  $("pad-heading").textContent = `PAD ${i + 1}`;
+  const val = (id, v) => { if (document.activeElement !== $(id)) $(id).value = v; };
+  val("pad-title", t.title || "");
+  val("pad-emoji", t.emoji || "");
+  const [start, end] = SG.trimOf(t);
+  val("pad-trim-start-in", start ? String(start) : "0");
+  val("pad-trim-end-in", end != null ? String(end) : "");
+  val("pad-volume", t.volume ?? 1);
+  val("pad-gain", t.gain_db || 0);
+  val("pad-fade-in", t.fade_in || 0);
+  val("pad-fade-out", t.fade_out || 0);
+  setsOutputs();
+  const press = SG.pressOf(t);
+  $("pad-hold").checked = press.hold;
+  $("pad-pausable").checked = press.pausable;
+  $("pad-one-shot").checked = press.one_shot;
+  $("pad-loop").checked = !!t.loop;
+  $("pad-muted").checked = !!t.muted;
+  for (const c of $("pad-colors").children) {
+    const on = c.dataset.color === (t.color || "blue");
+    c.setAttribute("aria-checked", on ? "true" : "false");
+    c.tabIndex = on ? 0 : -1;
+  }
+  const kept = Object.keys(t).filter((k) => !PAD_KNOWN.has(k));
+  $("pad-kept").textContent = kept.length ? `Also has ${kept.join(", ")}: kept as they are (edit them in LeadStinger).` : "";
+  $("pad-play").textContent = setsAud.tile === i && setsAud.node ? "Stop" : "Play";
+  $("pad-play").disabled = !t.file;
+  for (const n of $("pad-form").querySelectorAll("input, button.pad-move, #pad-remove")) {
+    if (n.id !== "pad-play") n.disabled = setEd.locked;
+  }
+  setsWave(t);
+}
+
+function setsOutputs() {
+  $("pad-volume-out").textContent = `${Math.round($("pad-volume").value * 100)}%`;
+  const g = +$("pad-gain").value;
+  $("pad-gain-out").textContent = `${g > 0 ? "+" : ""}${g.toFixed(1)} dB`;
+  $("pad-fade-in-out").textContent = `${(+$("pad-fade-in").value).toFixed(1)} s`;
+  $("pad-fade-out-out").textContent = `${(+$("pad-fade-out").value).toFixed(1)} s`;
+}
+
+for (const c of SG.COLORS) {
+  const b = el("button", { className: "pad-color", role: "radio", title: c[0].toUpperCase() + c.slice(1),
+    "aria-label": c, "aria-checked": "false" });
+  b.dataset.color = c;
+  b.style.setProperty("--pad", SG.COLOR_FILL[c]);
+  b.onclick = () => setsField("color", c);
+  $("pad-colors").appendChild(b);
+}
+$("pad-colors").addEventListener("keydown", (e) => {
+  const step = { ArrowRight: 1, ArrowDown: 1, ArrowLeft: -1, ArrowUp: -1 }[e.key];
+  if (!step) return;
+  e.preventDefault();
+  const kids = [...$("pad-colors").children];
+  const at = kids.indexOf(document.activeElement);
+  const next = kids[(at + step + kids.length) % kids.length];
+  setsField("color", next.dataset.color);
+  $("pad-colors").querySelector(`[data-color="${next.dataset.color}"]`).focus();
+});
+
+const FIELD_WORDS = { title: "title", emoji: "emoji", color: "colour", trim_start: "trim start", trim_end: "trim end",
+  volume: "volume", gain_db: "gain", fade_in: "fade in", fade_out: "fade out", hold: "hold", pausable: "pausable",
+  one_shot: "one shot", loop: "loop", muted: "muted" };
+
+function setsField(field, value) {
+  if (!setEd.sel || setEd.sel.kind !== "pad") return;
+  const i = setEd.sel.tile;
+  const before = JSON.stringify(theSet().tiles[i]);
+  const name = padName(theSet().tiles[i], i);
+  let next;
+  try {
+    next = SG.apply(setManifest(), { op: "set", tile: i, field, value });
+  } catch (err) {
+    setsError(err.message);
+    setsInspector();
+    return;
+  }
+  if (JSON.stringify(next.sets[0].tiles[i]) === before) return;  // nothing changed
+  setsDo({ op: "set", tile: i, field, value }, `${FIELD_WORDS[field]} of “${name}”`);
+  if (field.startsWith("trim") || field.startsWith("fade") || field === "volume" || field === "gain_db" || field === "muted") {
+    if (setsAud.tile === i && setsAud.node) setsAudition(i, { restart: true });
+  }
+}
+
+for (const n of $("pad-form").querySelectorAll("input[data-field]")) {
+  const field = n.dataset.field;
+  if (n.type === "checkbox") n.addEventListener("change", () => setsField(field, n.checked));
+  else if (n.type === "range") {
+    n.addEventListener("input", setsOutputs);
+    n.addEventListener("change", () => setsField(field, +n.value));
+  } else n.addEventListener("change", () => setsField(field, n.value.trim()));
+}
+
+// The waveform: drawn from the decoded clip, with the trim as two handles (drag, or arrows).
+async function setsWave(tile) {
+  const canvas = $("pad-wave-canvas");
+  const box = $("pad-wave");
+  if (!tile || !tile.file) { box.hidden = !tile; return; }
+  box.hidden = false;
+  const ctx = canvas.getContext("2d");
+  const w = canvas.clientWidth || 300, h = canvas.clientHeight || 72;
+  const dpr = window.devicePixelRatio || 1;
+  canvas.width = w * dpr;
+  canvas.height = h * dpr;
+  ctx.scale(dpr, dpr);
+  const style = getComputedStyle(document.documentElement);
+  ctx.clearRect(0, 0, w, h);
+  let buf;
+  try {
+    buf = await setsBuffer(tile.file);
+  } catch {
+    $("pad-time").textContent = "This browser can't decode this clip.";
+    return;
+  }
+  if (!setEd.sel || setEd.sel.kind !== "pad" || theSet().tiles[setEd.sel.tile] !== tile) return;  // moved on meanwhile
+  const dur = buf.duration;
+  const [start, end0] = SG.trimOf(tile);
+  const end = end0 ?? dur;
+  box.dataset.duration = dur;
+  $("pad-time").textContent = `${fmtTrimTime(end - start)} of ${fmtTrimTime(dur)}`;
+  const data = buf.getChannelData(0);
+  const per = Math.max(1, Math.floor(data.length / w));
+  ctx.fillStyle = style.getPropertyValue("--faint").trim();
+  for (let x = 0; x < w; x++) {
+    let lo = 1, hi = -1;
+    for (let k = x * per, e = Math.min(k + per, data.length); k < e; k += 4) {
+      const v = data[k];
+      if (v < lo) lo = v;
+      if (v > hi) hi = v;
+    }
+    if (hi < lo) continue;
+    const y0 = (1 - hi) * h / 2, y1 = (1 - lo) * h / 2;
+    ctx.fillRect(x, y0, 1, Math.max(1, y1 - y0));
+  }
+  // The trimmed-off ends, dimmed.
+  ctx.fillStyle = style.getPropertyValue("--sunken").trim();
+  ctx.globalAlpha = 0.7;
+  ctx.fillRect(0, 0, (start / dur) * w, h);
+  ctx.fillRect((end / dur) * w, 0, w - (end / dur) * w, h);
+  ctx.globalAlpha = 1;
+  setsHandle($("pad-trim-start"), start, dur, 0, end);
+  setsHandle($("pad-trim-end"), end, dur, start, dur);
+}
+
+const fmtTrimTime = (s) => (s >= 60 ? `${Math.floor(s / 60)}:${(s % 60).toFixed(2).padStart(5, "0")}` : `${s.toFixed(2)} s`);
+
+function setsHandle(node, v, dur, lo, hi) {
+  node.style.left = `${(v / dur) * 100}%`;
+  node.setAttribute("aria-valuemin", lo.toFixed(2));
+  node.setAttribute("aria-valuemax", hi.toFixed(2));
+  node.setAttribute("aria-valuenow", v.toFixed(2));
+  node.setAttribute("aria-valuetext", fmtTrimTime(v));
+}
+
+for (const [id, field] of [["pad-trim-start", "trim_start"], ["pad-trim-end", "trim_end"]]) {
+  const node = $(id);
+  node.addEventListener("keydown", (e) => {
+    const dur = +$("pad-wave").dataset.duration;
+    if (!dur || setEd.locked) return;
+    const step = { ArrowLeft: -1, ArrowDown: -1, ArrowRight: 1, ArrowUp: 1, PageDown: -10, PageUp: 10 }[e.key];
+    if (!step && e.key !== "Home" && e.key !== "End") return;
+    e.preventDefault();
+    const t = theSet().tiles[setEd.sel.tile];
+    const [start, end0] = SG.trimOf(t);
+    const cur = field === "trim_start" ? start : end0 ?? dur;
+    let v = e.key === "Home" ? +node.getAttribute("aria-valuemin") : e.key === "End" ? +node.getAttribute("aria-valuemax")
+      : cur + step * (e.shiftKey ? 0.1 : 0.01);
+    v = Math.min(Math.max(v, +node.getAttribute("aria-valuemin")), +node.getAttribute("aria-valuemax"));
+    if (field === "trim_end" && v >= dur - 0.0005) setsField("trim_end", "");
+    else setsField(field, +v.toFixed(3));
+    $(id).focus();
+  });
+  node.addEventListener("pointerdown", (e) => {
+    const dur = +$("pad-wave").dataset.duration;
+    if (!dur || setEd.locked) return;
+    e.preventDefault();
+    node.setPointerCapture(e.pointerId);
+    const rect = $("pad-wave").getBoundingClientRect();
+    const at = (ev) => Math.min(Math.max((ev.clientX - rect.left) / rect.width, 0), 1) * dur;
+    const move = (ev) => { node.style.left = `${(at(ev) / dur) * 100}%`; };
+    const up = (ev) => {
+      node.removeEventListener("pointermove", move);
+      node.removeEventListener("pointerup", up);
+      const t = theSet().tiles[setEd.sel.tile];
+      const [start, end0] = SG.trimOf(t);
+      let v = at(ev);
+      if (field === "trim_start") v = Math.min(v, (end0 ?? dur) - 0.01);
+      else v = Math.max(v, start + 0.01);
+      if (field === "trim_end" && v >= dur - 0.0005) setsField("trim_end", "");
+      else setsField(field, +v.toFixed(3));
+      node.focus();
+    };
+    node.addEventListener("pointermove", move);
+    node.addEventListener("pointerup", up);
+  });
+}
+new ResizeObserver(() => {
+  if (currentView === "sets" && setEd.sel && setEd.sel.kind === "pad") setsWave(theSet().tiles[setEd.sel.tile]);
+}).observe($("pad-wave"));
+
+// --- audition (Web Audio) ----------------------------------------------------------------
+// A pad plays as LeadStinger plays it: its trim, its volume (and mute) with the gain on top,
+// fades in and out with LeadStinger's default curve (gentle: gain follows t²), looped when
+// it loops. Media names never change what they hold, so decoded clips are kept by name.
+
+const setsAud = { ctx: null, node: null, gain: null, tile: null, started: 0, start: 0, end: 0, raf: 0 };
+const setsBuffers = new Map();  // media name -> Promise<AudioBuffer>
+
+function setsAudioCtx() {
+  if (!setsAud.ctx) setsAud.ctx = new (window.AudioContext || window.webkitAudioContext)();
+  return setsAud.ctx;
+}
+
+function setsBuffer(file) {
+  const name = file.replace(/^media\//, "");
+  if (!setsBuffers.has(name)) {
+    const p = apiFetch(`/api/sets/${encodeURIComponent(setEd.id)}/media/${encodeURIComponent(name)}`)
+      .then((r) => { if (!r.ok) throw new Error(`${r.status}`); return r.arrayBuffer(); })
+      .then((data) => setsAudioCtx().decodeAudioData(data));
+    p.catch(() => setsBuffers.delete(name));
+    setsBuffers.set(name, p);
+    if (setsBuffers.size > 64) setsBuffers.delete(setsBuffers.keys().next().value);
+  }
+  return setsBuffers.get(name);
+}
+
+function setsAuditionStop() {
+  if (setsAud.node) {
+    try { setsAud.node.onended = null; setsAud.node.stop(); } catch {}
+  }
+  setsAud.node = null;
+  cancelAnimationFrame(setsAud.raf);
+  const was = setsAud.tile;
+  setsAud.tile = null;
+  $("pad-playhead").hidden = true;
+  for (const n of $("set-board").querySelectorAll(".pad.playing")) n.classList.remove("playing");
+  if (was !== null && setEd.id && setEd.sel && setEd.sel.kind === "pad") $("pad-play").textContent = "Play";
+}
+
+const GENTLE = (rising) => Float32Array.from({ length: 64 }, (_, k) => {
+  const x = k / 63;
+  return rising ? x * x : (1 - x) * (1 - x);
+});
+
+async function setsAudition(i, { restart = false } = {}) {
+  if (setsAud.tile === i && setsAud.node && !restart) { setsAuditionStop(); announce("Stopped."); return; }
+  setsAuditionStop();
+  const t = theSet().tiles[i];
+  if (!t || !t.file) return;
+  const ctx = setsAudioCtx();
+  if (ctx.state === "suspended") await ctx.resume();
+  let buf;
+  try {
+    buf = await setsBuffer(t.file);
+  } catch (err) {
+    setsError(`Can't play ${padName(t, i)}: ${err.message}`);
+    return;
+  }
+  const [start, end0] = SG.trimOf(t);
+  const end = Math.min(end0 ?? buf.duration, buf.duration);
+  if (end <= start) return;
+  const len = end - start;
+  const level = t.muted ? 0 : (t.volume ?? 1) * 10 ** ((t.gain_db || 0) / 20);
+  const src = ctx.createBufferSource();
+  src.buffer = buf;
+  const gain = ctx.createGain();
+  src.connect(gain).connect(ctx.destination);
+  const now = ctx.currentTime + 0.02;
+  const fin = Math.min(t.fade_in || 0, len / 2), fout = Math.min(t.fade_out || 0, len / 2);
+  gain.gain.setValueAtTime(fin ? 0 : level, now);
+  if (fin) gain.gain.setValueCurveAtTime(GENTLE(true).map((v) => v * level), now, fin);
+  if (t.loop) {
+    src.loop = true;
+    src.loopStart = start;
+    src.loopEnd = end;
+    src.start(now, start);
+  } else {
+    if (fout) gain.gain.setValueCurveAtTime(GENTLE(false).map((v) => v * level), now + len - fout, fout);
+    src.start(now, start, len);
+  }
+  Object.assign(setsAud, { node: src, gain, tile: i, started: now, start, end });
+  src.onended = () => { if (setsAud.node === src) setsAuditionStop(); };
+  const cell = $("set-board").querySelector(`.pad[data-row="${(SG.find(SG.gridOf(theSet()), i) || [])[0]}"][data-at="${(SG.find(SG.gridOf(theSet()), i) || [])[1]}"]`);
+  if (cell) cell.classList.add("playing");
+  if (setEd.sel && setEd.sel.kind === "pad" && setEd.sel.tile === i) $("pad-play").textContent = "Stop";
+  const tick = () => {
+    if (setsAud.node !== src) return;
+    const pos = ((ctx.currentTime - now) % len + len) % len;
+    const dur = +$("pad-wave").dataset.duration;
+    const head = $("pad-playhead");
+    if (dur && setEd.sel && setEd.sel.kind === "pad" && setEd.sel.tile === i) {
+      head.hidden = false;
+      head.style.left = `${((start + Math.min(pos, len)) / dur) * 100}%`;
+    }
+    if (cell) cell.style.setProperty("--progress", `${Math.min(pos / len, 1) * 100}%`);
+    setsAud.raf = requestAnimationFrame(tick);
+  };
+  tick();
+}
+$("pad-play").onclick = () => { if (setEd.sel && setEd.sel.kind === "pad") setsAudition(setEd.sel.tile); };
+
 function skipTarget() {
   if (currentView === "item") return [$("item-name"), "Skip to the workspace"];
   if (currentView === "clips") return [$("clips-title"), "Skip to the clips"];
   if (currentView === "bookmarks") return [$("bm-title"), "Skip to the bookmarks"];
+  if (currentView === "sets") return $("set-editor").hidden ? [$("sets-title"), "Skip to the sets"] : [$("set-board").querySelector('[tabindex="0"]') || $("set-board"), "Skip to the pads"];
   if ($("browser").classList.contains("hits")) return [$("entries"), "Skip to the results"];
   return [$("entries"), "Skip to the library"];
 }

@@ -955,6 +955,38 @@ merge-patch of the manifest (arrays are replaced whole, so a tile can't be patch
 editor sends the whole manifest instead), `If-Match` instead of `base_revision` (awkward
 from the CLI), and hosting a whole multi-set file as one unit.
 
+
+**The set editor is a JavaScript board over the manifest, saved whole** (D-157,
+`web/frontend/setgrid.js`, `src/quipclipper/setedit.py`). The web app edits a hosted set the
+way LeadStinger arranges its own board, without a model of a tile:
+
+- *LeadStinger's grid rules, ported.* Its `src/rows.rs` (derive, put, take, arrange: rows of
+  pads, blank slots as `[row, slot]`, a row left without pads goes) is copied rule for rule
+  into `setgrid.js` for the browser and `setedit.py` for `quipclipper sets.edit`; a test runs
+  both on the same seeded edits and compares them, and Ctrl/⌘+arrow is LeadStinger's
+  `row_move`.
+- *Operations on the manifest as read.* Each change (move, blank, unblank, remove, set a
+  field, add, a new clip, rename) is a pure function from manifest to manifest that touches
+  only its own fields, written as LeadStinger writes them (a default is left out); every
+  other field goes back as it came. One exception: an action tile's `targets` name tiles by
+  place, so they are renumbered when tiles move.
+- *An explicit Save, local undo.* Changes collect in the browser, with undo and redo over
+  all of them, and Save writes the whole manifest naming the revision it was read at. A
+  `409` writes nothing and lists the unsaved changes; the user reloads theirs, saves over
+  it, or keeps editing. A save per change would bump the revision on every drag (each one
+  a chance to collide with a LeadStinger push) and leave undo with nothing to step back
+  through.
+- *New clips upload at once, but count only at Save.* `POST …/media` doesn't change the
+  revision; the manifest that names the clip is written at Save. A clip another writer's
+  save pruned meanwhile is sent again from the browser's copy.
+- *Audition in the browser.* Web Audio plays a pad's trimmed span at its volume and gain,
+  with LeadStinger's default (gentle, t²) fade curve; media are cached by name, since a name
+  never changes what it holds.
+
+*Alternatives considered:* a wasm build of LeadStinger's UI (wiz chose JavaScript), save on
+every change, a server-side `move`/`trim` API (more routes for what one manifest write does),
+and a CLI made of many small commands instead of one `sets.edit` with the editor's own
+operations.
 ---
 
 ## 19. Releases and the version

@@ -286,19 +286,21 @@ by default land where they always did.
 
 | Command | What it does | Arguments | API | Web UI |
 |---|---|---|---|---|
-| `sets.list` | List the hosted LeadStinger sets: id, name, revision, when each was made and last changed, its tiles and bytes. |  | `GET /api/sets` | — |
-| `sets.get` | Show one hosted set: its summary, its LeadStinger manifest (one set; tiles name their clips as media/SHA256.EXT) and its media files. | `SET_ID` | `GET /api/sets/{set_id}` | — |
-| `sets.media` | Download one of a hosted set's clips or pictures by its name (SHA256.EXT, as the manifest names it) or its bare hash. | `SET_ID` `MEDIA_NAME` `--out-dir` | `GET /api/sets/{set_id}/media/{media_name}` | — |
-| `sets.download` | Download a hosted set as a LeadStinger set file (.lsset), its clips named after their tiles, for LeadStinger's File > Import Set. | `SET_ID` `--out-dir` | `GET /api/sets/{set_id}/lsset` | — |
-| `sets.upload` | Upload a LeadStinger set file (.lsset or a zipped pack folder): each set in it becomes a new hosted set (a taken name gets a number). | `FILE` `--name` | `POST /api/sets` | — |
+| `sets.list` | List the hosted LeadStinger sets: id, name, revision, when each was made and last changed, its tiles and bytes. |  | `GET /api/sets` | Sets (main navigation) |
+| `sets.get` | Show one hosted set: its summary, its LeadStinger manifest (one set; tiles name their clips as media/SHA256.EXT) and its media files. | `SET_ID` | `GET /api/sets/{set_id}` | Sets ▸ a set (opens the set editor) |
+| `sets.media` | Download one of a hosted set's clips or pictures by its name (SHA256.EXT, as the manifest names it) or its bare hash. | `SET_ID` `MEDIA_NAME` `--out-dir` | `GET /api/sets/{set_id}/media/{media_name}` | Set editor ▸ Play (audition a pad) |
+| `sets.download` | Download a hosted set as a LeadStinger set file (.lsset), its clips named after their tiles, for LeadStinger's File > Import Set. | `SET_ID` `--out-dir` | `GET /api/sets/{set_id}/lsset` | Sets ▸ Download |
+| `sets.new` | Make a new, empty hosted set for the web editor (or sets.edit) to fill (a taken name gets a number). | `NAME` `--columns` | `POST /api/sets/new` | Sets ▸ New set |
+| `sets.upload` | Upload a LeadStinger set file (.lsset or a zipped pack folder): each set in it becomes a new hosted set (a taken name gets a number). | `FILE` `--name` | `POST /api/sets` | Sets ▸ Upload set file |
 | `sets.replace` ⚠ | Replace a hosted set with the one set in a set file. Refused (409, with the set's revision) unless --base-revision is its revision now. | `SET_ID` `FILE` `--base-revision` | `PUT /api/sets/{set_id}` | — |
-| `sets.manifest` ⚠ | Replace a hosted set's manifest with a JSON file (what sets.get shows as manifest, edited). It may name only media the set has (sets.add-media first); media it no longer names are removed. 409 when --base-revision is stale. | `SET_ID` `FILE` `--base-revision` | `PUT /api/sets/{set_id}/manifest` | — |
-| `sets.add-media` | Add a clip or picture to a hosted set's media, for the next sets.manifest to name (the reply gives its media/SHA256.EXT). The revision doesn't change. | `SET_ID` `FILE` `--ext` | `POST /api/sets/{set_id}/media` | — |
+| `sets.manifest` ⚠ | Replace a hosted set's manifest with a JSON file (what sets.get shows as manifest, edited). It may name only media the set has (sets.add-media first); media it no longer names are removed. 409 when --base-revision is stale. | `SET_ID` `FILE` `--base-revision` | `PUT /api/sets/{set_id}/manifest` | Set editor ▸ Save |
+| `sets.edit` ⚠ | Change a hosted set as the web editor does: arrange its pads (move, blank, unblank, remove), set a pad's title, emoji, colour, trim, volume, gain, fades, loop and press options, add a pad or give one a new clip, rename it. Reads the set, applies each --op in order and writes the whole manifest back (409 when it changed since). Every field it doesn't change is kept. Operations: move TILE slot|gap ROW:SLOT, move TILE row ROW, blank ROW:SLOT, unblank ROW:SLOT, remove TILE, set TILE FIELD=VALUE, add media/SHA.EXT [TITLE], file TILE media/SHA.EXT, name NAME (from 0; docs/MANUAL.md, Sets). | `SET_ID` `--op` `--base-revision` `--dry-run` | (client) | Set editor: drag or Ctrl+arrow a pad, blanks, the inspector (Save writes them) |
+| `sets.add-media` | Add a clip or picture to a hosted set's media, for the next sets.manifest to name (the reply gives its media/SHA256.EXT). The revision doesn't change. | `SET_ID` `FILE` `--ext` | `POST /api/sets/{set_id}/media` | Set editor ▸ Add pads / Replace clip |
 | `sets.add-tile` | Add a tile playing an audio file at the end of a hosted set. | `SET_ID` `FILE` `--title` `--ext` `--base-revision` | `POST /api/sets/{set_id}/tiles` | — |
 | `sets.replace-file` ⚠ | Give one tile of a hosted set a new audio file, keeping every other setting of the tile. | `SET_ID` `TILE` `FILE` `--ext` `--base-revision` | `PUT /api/sets/{set_id}/tiles/{tile}/file` | — |
-| `sets.rename` | Rename a hosted set (a taken name gets a number). | `SET_ID` `NAME` `--base-revision` | `POST /api/sets/{set_id}/rename` | — |
-| `sets.duplicate` | Copy a hosted set into a new one (named NAME 2 unless --name says otherwise). | `SET_ID` `--name` | `POST /api/sets/{set_id}/duplicate` | — |
-| `sets.delete` ⚠ | Delete a hosted set and its media. | `SET_ID` `--base-revision` | `DELETE /api/sets/{set_id}` | — |
+| `sets.rename` | Rename a hosted set (a taken name gets a number). | `SET_ID` `NAME` `--base-revision` | `POST /api/sets/{set_id}/rename` | Sets ▸ Rename |
+| `sets.duplicate` | Copy a hosted set into a new one (named NAME 2 unless --name says otherwise). | `SET_ID` `--name` | `POST /api/sets/{set_id}/duplicate` | Sets ▸ Duplicate |
+| `sets.delete` ⚠ | Delete a hosted set and its media. | `SET_ID` `--base-revision` | `DELETE /api/sets/{set_id}` | Sets ▸ Delete |
 
 ## pair
 

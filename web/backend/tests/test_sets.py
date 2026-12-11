@@ -458,6 +458,29 @@ def _pair(c: TestClient, scopes: list[str] | None) -> str:
                  headers={"X-Pair-Secret": req["poll_secret"]}).json()["token"]
 
 
+def test_a_new_empty_set_for_the_editor_to_fill(tmp_path):
+    c = _client(tmp_path)
+    a = c.post("/api/sets/new", json={}, headers=CSRF).json()
+    b = c.post("/api/sets/new", json={"name": "set", "columns": 6}, headers=CSRF).json()
+    assert (a["name"], a["revision"], a["tiles"], a["bytes"]) == ("Set", 1, 0, 0)
+    assert b["name"] == "set 2"  # a taken name gets a number, told apart without case
+    got = c.get(f"/api/sets/{b['id']}").json()
+    assert got["manifest"] == {"format": "leadstinger-set", "version": 3, "app": "QuipClipper",
+                               "sets": [{"name": "set 2", "columns": 6, "tiles": []}]}
+    assert got["media"] == []
+    assert c.post("/api/sets/new", json={"columns": 0}, headers=CSRF).status_code == 422
+    assert c.post("/api/sets/new", json={"name": ""}, headers=CSRF).status_code == 422
+    # The editor fills it: a clip, then a manifest naming it.
+    media = c.post(f"/api/sets/{a['id']}/media", content=flac("n"), headers=CSRF).json()
+    manifest = c.get(f"/api/sets/{a['id']}").json()["manifest"]
+    manifest["sets"][0]["tiles"].append({"file": media["file"], "title": "New"})
+    r = c.put(f"/api/sets/{a['id']}/manifest", params={"base_revision": 1},
+              content=json.dumps(manifest), headers=CSRF)
+    assert (r.json()["revision"], r.json()["tiles"]) == (2, 1)
+    # A set with no tiles downloads as a set file too.
+    assert c.get(f"/api/sets/{b['id']}/lsset").status_code == 200
+
+
 def test_sets_read_and_sets_write_scopes_and_a_full_token(tmp_path):
     c = _client(tmp_path)
     s = one(c)
@@ -484,6 +507,8 @@ def test_sets_read_and_sets_write_scopes_and_a_full_token(tmp_path):
     assert c.put(f"/api/sets/{sid}/tiles/0/file", content=flac("f"),
                  headers=w).status_code == 200
     assert c.post(f"/api/sets/{sid}/duplicate", json={}, headers=w).status_code == 200
+    assert c.post("/api/sets/new", json={}, headers=as_(reader)).status_code == 403
+    assert c.post("/api/sets/new", json={}, headers=w).status_code == 200
     assert c.put(f"/api/sets/{sid}", content=data, params={"base_revision": 4},
                  headers=w).status_code == 200
     assert c.delete(f"/api/sets/{sid}", headers=as_(reader)).status_code == 403

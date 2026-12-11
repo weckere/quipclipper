@@ -699,6 +699,7 @@ from overwriting each other.
 |---|---|---|---|
 | GET | `/api/sets` | `sets.read` | Every set's summary, by name. ETag. |
 | POST | `/api/sets?name=` | `sets.write` | Upload a set file (the body): each set in it becomes a new hosted set. |
+| POST | `/api/sets/new` | `sets.write` | `{name?, columns?}`: a new, empty set. |
 | GET | `/api/sets/{id}` | `sets.read` | One set: summary, manifest, media list. ETag. |
 | PUT | `/api/sets/{id}?base_revision=` | `sets.write` | Replace the set with the one set in a set file (the body). |
 | DELETE | `/api/sets/{id}?base_revision=` | `sets.write` | Delete the set and its media. |
@@ -830,6 +831,21 @@ other field of it (`404` for a tile that isn't there). `POST /api/sets/{id}/rena
 `{name, base_revision?}` renames the set; `POST /api/sets/{id}/duplicate` `{name?}` copies
 it into a new set (default name: the same, numbered); `DELETE /api/sets/{id}` →
 `{deleted, name}`.
+
+`POST /api/sets/new` `{name?, columns?}` makes an empty set at revision 1 for an editor to
+fill: `{"format": "leadstinger-set", "version": 3, "app": "QuipClipper", "sets": [{"name",
+"columns", "tiles": []}]}`. `name` defaults to `Set` (a taken one gets a number), `columns`
+(LeadStinger's row size, 1–12) to 5. The reply is its summary.
+
+**The web app's set editor** (`#/sets/<id>`, M28) is such an editor: it reads the set
+(`GET /api/sets/{id}`), uploads new clips (`POST …/media`), changes the manifest in the
+browser and writes it whole (`PUT …/manifest?base_revision=N`) only when you press Save. Its
+changes are those of `quipclipper sets.edit` (the same operations, in `setgrid.js` and
+`setedit.py`): tile order, `rows`, `blanks`, and a tile's `title`, `emoji`, `color`,
+`trim_start`, `trim_end`, `volume`, `muted`, `gain_db`, `fade_in`, `fade_out`, `loop`, `hold`,
+`pausable`, `one_shot` and `mode` (kept as LeadStinger's older builds read it); an action
+tile's `targets` into the set are renumbered when tiles move. Every other field is sent back
+as it came.
 
 #### Limits and safety
 

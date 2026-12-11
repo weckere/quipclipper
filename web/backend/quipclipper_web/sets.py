@@ -816,6 +816,28 @@ class SetStore:
             self._write(d, meta, manifest)
             return self.summary(set_id)
 
+    def create(self, name: str | None = None, columns: int = 5) -> dict:
+        """A new, empty set at revision 1 (named ``Set`` by default; a taken name gets a
+        number), ``columns`` pads to a row, for an editor to fill."""
+        if not isinstance(columns, int) or not 1 <= columns <= 12:
+            raise SetError("columns must be a whole number from 1 to 12.")
+        wanted = check_name(name) if name is not None else "Set"
+        manifest = {"format": FORMAT, "version": VERSION, "app": "QuipClipper",
+                    "sets": [{"name": wanted, "columns": columns, "tiles": []}]}
+        with self._lock:
+            folder = self._tmp() / f"stage-{secrets.token_hex(8)}"
+            try:
+                (folder / MEDIA).mkdir(parents=True)
+                _the_set(manifest)["name"] = self._unique_name(wanted)
+                sid = self._new_id()
+                now = iso(self.clock())
+                self._write(folder, {"id": sid, "revision": 1, "created": now,
+                                     "updated": now}, manifest)
+                os.replace(folder, self.root / sid)
+            finally:
+                shutil.rmtree(folder, ignore_errors=True)
+            return self.summary(sid)
+
     def duplicate(self, set_id: str, name: str | None = None) -> dict:
         """A copy of the set, a new set at revision 1 (named ``<name> 2`` by default)."""
         with self._lock:

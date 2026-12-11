@@ -40,6 +40,7 @@ except ImportError:  # older typer sits on the real click
     import click
 
 from quipclipper import commands as reg
+from quipclipper import setedit
 from quipclipper import updates as upd
 from quipclipper.client import (
     EXIT_REFUSED,
@@ -2145,6 +2146,32 @@ _LOCAL = {
 _STT_MODEL = ("item.transcribe", "index.transcribe", "transcribe.file")
 
 
+def _client_sets_edit(c: Context, v: dict) -> Any:
+    """Read the set, apply each --op as the web editor would (setedit.py), write it back."""
+    ops = []
+    for text in v.get("op") or []:
+        try:
+            ops.append(setedit.parse_op(text))
+        except setedit.EditError as exc:
+            raise CliError(str(exc), code="usage", exit_code=EXIT_USAGE) from None
+    if not ops:
+        raise CliError("Name at least one --op.\n" + setedit.OP_HELP, code="usage",
+                       exit_code=EXIT_USAGE)
+    sid = urllib.parse.quote(str(v["set_id"]), safe="")
+    got = call(c, "GET", f"/api/sets/{sid}").json()
+    manifest = got["manifest"]
+    for n, op in enumerate(ops, 1):
+        try:
+            manifest = setedit.apply(manifest, op)
+        except setedit.EditError as exc:
+            raise CliError(f"--op {n}: {exc}", code="usage", exit_code=EXIT_USAGE) from None
+    if v.get("dry_run"):
+        return {"dry_run": True, "revision": got["revision"], "manifest": manifest}
+    base = v.get("base_revision") or got["revision"]
+    return call(c, "PUT", f"/api/sets/{sid}/manifest", [("base_revision", str(base))],
+                json.dumps(manifest, ensure_ascii=False).encode("utf-8")).json()
+
+
 def _client_job_wait(c: Context, v: dict) -> Any:
     return wait_job(c, v["job_id"], out_dir=v.get("out_dir") or c.settings.get("out_dir"))
 
@@ -2188,6 +2215,8 @@ def _run_client(c: Context, cmd: reg.Command, v: dict) -> Any:
         return _client_clip_nowplaying(c, v)
     if cmd.id == "job.wait":
         return _client_job_wait(c, v)
+    if cmd.id == "sets.edit":
+        return _client_sets_edit(c, v)
     if cmd.area == "settings":
         return _client_settings(c, cmd.id, v)
     raise CliError(f"{cmd.id} has no client handler", code="internal")

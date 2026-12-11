@@ -48,6 +48,17 @@ Every commit on `dev` that changes behaviour adds a line under **Unreleased**;
   `sets.list`, `sets.get`, `sets.media`, `sets.download`, `sets.upload`, `sets.replace`,
   `sets.manifest`, `sets.add-media`, `sets.add-tile`, `sets.replace-file`, `sets.rename`,
   `sets.duplicate`, `sets.delete`. The contract is docs/API.md, "Hosted sets".
+- **A set editor in the web app.** Sets (`#/sets`) lists the hosted sets with New, Upload,
+  Download, Duplicate, Rename and Delete; a set (`#/sets/<id>`) opens on a board laid out
+  as LeadStinger's: drag pads (or Ctrl/⌘+arrow) onto blank slots, between pads or into new
+  rows, add and remove blanks, and edit the selected pad's title, emoji, colour, trim (on its
+  waveform), volume, gain, fades, loop and press options; add pads from audio files, give
+  one a new clip, remove one. Play auditions a pad with its trim, levels and fades. Save
+  writes the whole set (Ctrl/⌘+S), with undo and redo before it; a set changed elsewhere
+  meanwhile is not overwritten: the editor lists your unsaved changes and asks. Fields it
+  doesn't edit are kept. CLI: `sets.new` (`POST /api/sets/new`, an empty set) and
+  `sets.edit` (the editor's operations: `move`, `blank`, `unblank`, `remove`, `set`, `add`,
+  `file`, `name`).
 
 ### LineFinder (M27)
 

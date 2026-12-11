@@ -19,8 +19,8 @@ FRONTEND = Path(__file__).resolve().parents[2] / "frontend"
 needs_frontend = pytest.mark.skipif(not (FRONTEND / "app.js").exists(),
                                     reason="web/frontend is not part of this source tree")
 
-# The views: <section> elements directly inside <main> (the library, clips, bookmarks and
-# the workspace).
+# The views: <section> elements directly inside <main> (the library, clips, bookmarks, the
+# workspace and the hosted sets).
 _MAIN = re.compile(r"<main\b.*?</main>", re.S)
 _SECTION = re.compile(r'^      <section\b([^>]*)>', re.M)
 _ATTR = lambda name: re.compile(rf'\b{name}="([^"]*)"')  # noqa: E731
@@ -45,8 +45,10 @@ def _route_table() -> dict[str, str]:
 
 @needs_frontend
 def test_the_scanners_find_the_views_and_routes():
-    assert set(_views()) == {"browser", "clips-browser", "bookmarks-browser", "item"}
-    assert {"library", "item", "search", "bookmarks", "clips", "nowplaying"} <= set(_route_table())
+    assert set(_views()) == {"browser", "clips-browser", "bookmarks-browser", "item",
+                             "sets-view"}
+    assert {"library", "item", "search", "bookmarks", "clips", "nowplaying",
+            "sets"} <= set(_route_table())
 
 
 @needs_frontend
