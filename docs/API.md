@@ -602,7 +602,7 @@ ends them, and `GET /api/jobs/{id}` then answers 404. `files` is
 |---|---|---|
 | POST | `/api/leadstinger/set` | Cut lines as FLAC with their padding and zip them as a [LeadStinger](https://github.com/weckere/leadstinger) set file (job). |
 
-The body is `{name?, items: [{path, start?, end?, title?, notes?, track?, before?, after?}]}`
+The body is `{name?, hosted?, items: [{path, start?, end?, title?, notes?, track?, before?, after?}]}`
 (1–200 items). Each item is a search hit, a bookmark or a clips-library file (no `start`:
 the whole file, no padding). `before`/`after` are the clip's padding as for `/api/clip`
 (0–60 s, default 0). The job cuts `[start − before, end + after]` as a full-mix FLAC
@@ -625,6 +625,8 @@ below), the finished job also carries `result: {link, clip}`: the set's
 has no `title`, `start`, `end` or `set`. Opening it makes LeadStinger download the set
 file and import it as a set of tiles; a LeadStinger that doesn't take a set by link yet
 needs the download. Without an address the job is the same, with no `result`.
+`"hosted": true` also keeps the set on the server as a [hosted set](#hosted-sets), and adds
+its summary to the result as `set`.
 
 ```json
 {"id": "…", "status": "done", "files": [{"name": "Borg.lsset", "size": 1234567}],
@@ -684,6 +686,185 @@ whole clip. A set file (`clip` ending `.lsset`) gets a link that opens it as a s
 tiles; it takes no `title`, `start`, `end` or `set` (400), since the set file names and
 trims its own tiles. Open the link in a browser or with `open`/`xdg-open` on the machine with
 LeadStinger.
+
+### Hosted sets
+
+The server keeps [LeadStinger](https://github.com/weckere/leadstinger) sets that apps pull
+and push (M28, D-155). LeadStinger lists them, downloads one with its clips, and uploads
+its changes or its own sets; an editor (a script, or the web app) changes them in place.
+Nothing syncs by itself: every pull and every push is a request, and a revision number keeps two editors
+from overwriting each other.
+
+| Method | Path | Scope | Purpose |
+|---|---|---|---|
+| GET | `/api/sets` | `sets.read` | Every set's summary, by name. ETag. |
+| POST | `/api/sets?name=` | `sets.write` | Upload a set file (the body): each set in it becomes a new hosted set. |
+| GET | `/api/sets/{id}` | `sets.read` | One set: summary, manifest, media list. ETag. |
+| PUT | `/api/sets/{id}?base_revision=` | `sets.write` | Replace the set with the one set in a set file (the body). |
+| DELETE | `/api/sets/{id}?base_revision=` | `sets.write` | Delete the set and its media. |
+| GET | `/api/sets/{id}/media/{media}` | `sets.read` | One clip or picture, by content hash. Range, cacheable. |
+| GET | `/api/sets/{id}/lsset` | `sets.read` | The set as a set file to download. |
+| PUT | `/api/sets/{id}/manifest?base_revision=` | `sets.write` | Replace the manifest (the JSON body). |
+| POST | `/api/sets/{id}/media?ext=` | `sets.write` | Add one clip or picture (the body) for a manifest to name. |
+| POST | `/api/sets/{id}/tiles?title=&ext=&base_revision=` | `sets.write` | Add a tile playing the clip in the body, at the end. |
+| PUT | `/api/sets/{id}/tiles/{tile}/file?ext=&base_revision=` | `sets.write` | Give tile `tile` (from 0) the clip in the body. |
+| POST | `/api/sets/{id}/rename` | `sets.write` | `{name, base_revision?}`. |
+| POST | `/api/sets/{id}/duplicate` | `sets.write` | `{name?}`: a copy, a new set at revision 1. |
+
+A full-access token (`QC_API_TOKEN`, or a client paired without scopes) and a browser
+behind the password gate may call all of them. `sets.read` and `sets.write` are
+[scopes](#scopes) a paired app asks for; neither implies the other, so an editor asks for
+both. Browser writes need the CSRF header, as every write does.
+
+**What a hosted set is.** A LeadStinger set file (`.lsset`: a zip of `manifest.json` and
+the files it names, format `leadstinger-set`, its `starter/README.md`) holding **one** set,
+kept unpacked. Its manifest is LeadStinger's own:
+
+```json
+{"format": "leadstinger-set", "version": 3, "app": "LeadStinger 0.9",
+ "sets": [{"name": "Bridge", "columns": 4, "rows": [2], "blanks": [[0, 3]],
+           "tiles": [{"file": "media/9f86d0…b0f00a08.flac", "title": "Red Alert",
+                      "hotkey": "q", "color": "red", "trim_start": 0.5,
+                      "picture": "media/2c26b4…e7ae.png", "picture_fit": "fit"},
+                     {"file": "media/fcde2b…4c9d.flac", "title": "Engage", "volume": 0.8}]}]}
+```
+
+- **Media by content.** A tile's `file` and `picture` name `media/<sha256>.<ext>`: the
+  SHA-256 of the file's bytes, in lower-case hex, and its type (`flac`, `wav`, `png`, …).
+  The same bytes always have the same name, so a client caches media by name across sets
+  and revisions and fetches only names it hasn't got. `file` is `""` on an action tile.
+- **Every field is kept.** The server reads only `format`, `version`, `sets`, the set's
+  `name` and `tiles`, each tile's `file` and `picture`, and `theme_file`; everything else, a
+  field LeadStinger adds next year included, is stored and handed back exactly as it came.
+  An editor must do the same: change what it understands and send the rest back untouched.
+- **One set per hosted set.** An action tile's `targets` name sets by their place in the
+  file, so in a hosted set they say `"set": 0`.
+- **The theme.** A set file that carries a user theme (`theme_file`, a `.lstheme` folder)
+  keeps it as `theme/<name>.lstheme`; it travels only in the [download](#download-lsset).
+
+**Summary** (in the list, and every write's reply):
+`{id, name, revision, created, updated, tiles, bytes, format, version}`. `id` is 16
+lower-case hex characters, fixed for the set's life. `revision` starts at 1. `created` and
+`updated` are UTC ISO 8601 (`2026-12-11T18:32:04Z`). `tiles` counts the set's tiles and
+`bytes` its media.
+
+**The revision rule.** Every change to a set's manifest adds 1 to its `revision`: a
+replace, a manifest write, a tile added or given a new clip, a rename. Adding media
+(`POST …/media`) doesn't, nor does reading. A write that names `base_revision` is refused
+unless that is the set's revision now, with **`409`**
+`{"detail": "Set … is at revision 4, not 3: …", "revision": 4}`; nothing is changed. The
+client reads the set again (`GET /api/sets/{id}`), merges or asks its user, and writes again
+with the new revision. `base_revision` is **required** for a replace (`PUT /api/sets/{id}`)
+and a manifest write (the two that send a whole set), and optional (checked when given) for
+the rest. Delete and rename without it act on whatever the set is now.
+
+#### List
+
+`GET /api/sets` → `{sets: [summary…], etag}`, sorted by name (then id). The `ETag` header
+(also `etag` in the body) changes when any set is added, removed, renamed or changed; send it
+back as `If-None-Match` to get `304` when nothing has.
+
+#### One set
+
+`GET /api/sets/{id}` → `{…summary, manifest, media: [{name, size}]}`, with `ETag:
+"<id>-<revision>"` (`If-None-Match` → `304`). `404` for an unknown id.
+
+#### Media
+
+`GET /api/sets/{id}/media/{media}`: `media` is `<sha256>.<ext>` as the manifest names it
+(without `media/`), or the bare hash. The reply is the file with its type
+(`audio/flac`, `image/png`, …), `ETag: "<sha256>"` and `Cache-Control: private,
+max-age=31536000, immutable`: a name never changes what it holds. `Range` requests answer
+`206`. A clip the set no longer names is gone (`404`).
+
+#### <a id="download-lsset"></a>Download as a set file
+
+`GET /api/sets/{id}/lsset` → `application/x-leadstinger-set`, named `<set name>.lsset`: a
+set file LeadStinger imports (File ▸ Import Set…, or `leadstinger-cli set.import`), its
+clips named as LeadStinger names them (`Bridge/01 Red Alert.flac`, pictures under
+`Bridge/pictures/`) and the manifest's paths rewritten to match. Uploading it again gives
+the same manifest.
+
+#### Upload
+
+`POST /api/sets` with a set file as the body (`application/octet-stream`; LeadStinger's
+`.lsset`, any zip of a pack folder, or a QuipClipper set file) → `{sets: [summary…],
+warnings: [text…]}`. Each set in the file becomes a hosted set at revision 1, in the file's
+order. `name` names the set (a file with one set only; `422` otherwise). A set's name is 1
+to 80 characters with no control characters (a longer one in an uploaded file is cut to 80;
+a blank one becomes `Set`), and a name another set has already (compared without case) gets
+a number: `Bridge 2`. A LeadStinger starter pack's
+manifest (`leadstinger-starter`, or none) is stored as `leadstinger-set` version 3, which
+means the same; an older `leadstinger-set` keeps its `version`, since LeadStinger reads
+its hotkeys by it. Action targets that point into another set of the file can't follow the
+set out of it: they are dropped, and `warnings` says how many.
+
+`PUT /api/sets/{id}?base_revision=N` with a set file holding one set replaces the set: its
+manifest, its media and its theme, under the same id, at revision N + 1 (`409` when stale).
+Media the new set doesn't name are removed. The reply is as for `POST`.
+
+#### Edit
+
+`PUT /api/sets/{id}/manifest?base_revision=N` with the whole manifest as the JSON body
+(what `GET` gave as `manifest`, changed) → the summary at revision N + 1. The manifest must
+hold exactly one set; `format`, when given, must be `leadstinger-set`; `version` defaults
+to 3; the set's `name` follows the naming rule above (a taken one gets a number); each
+tile's `file` and `picture` must be `""`, absent or a `media/<sha256>.<ext>` the set has
+(`422` names the tile otherwise); `theme_file`, when given, must be the set's own
+`theme/…`. After the write, media the manifest no longer names are removed. Order and
+arrange tiles by ordering `tiles` and setting the set's `rows` and `blanks` (LeadStinger's
+meaning: tiles per grid row, and blank slots as `[row, slot]`).
+
+New clips and pictures go in first: `POST /api/sets/{id}/media` with the file as the body
+→ `{media, file, size, sha256}` (`file` is the `media/…` value to put in the manifest). Its
+type is told from its first bytes (FLAC, WAV, AIFF, Ogg, MP3, M4A, PNG, JPEG, GIF, WebP);
+`ext` names it otherwise (`415` when it can't be told). The revision doesn't change. Media
+no manifest names are removed by the next manifest write (or replace) of that set, so
+upload them just before the write that names them; a write naming one that is gone is a
+`422`.
+
+Two shortcuts write the manifest for you: `POST /api/sets/{id}/tiles` adds a tile
+`{file, title?}` at the end (→ the summary plus `tile`, its place, and `file`), and
+`PUT /api/sets/{id}/tiles/{tile}/file` gives an existing tile a new clip, keeping every
+other field of it (`404` for a tile that isn't there). `POST /api/sets/{id}/rename`
+`{name, base_revision?}` renames the set; `POST /api/sets/{id}/duplicate` `{name?}` copies
+it into a new set (default name: the same, numbered); `DELETE /api/sets/{id}` →
+`{deleted, name}`.
+
+#### Limits and safety
+
+- One request body (a set file, a clip, a picture) may be at most `QC_SETS_MAX_MB` MiB
+  (default 2048; the NixOS module's `sets.maxUploadMegabytes`, which sets nginx's body limit
+  on `/api/sets` too). Bigger is `413`, before or while it is read; an empty body is `400`.
+  `QC_SETS_MAX_MB=0` turns uploads off (`503`).
+- A set file may hold at most 20,000 entries and 100 sets, each set at most 2,000 tiles;
+  `manifest.json` at most 16 MiB. What the server reads out of one file counts against the
+  same `QC_SETS_MAX_MB`, counted as it is unpacked, not as its headers claim: a zip bomb is a
+  `413`, and a header that understates an entry makes it a damaged file (`422`).
+- Only the files the manifest names are read, and none is ever written under its own name
+  (clips and pictures land as `media/<sha256>.<ext>`), so a path in the zip can't reach
+  outside the set. A manifest path that is absolute or climbs out (`..`) is refused (`422`),
+  as are a file that isn't a zip, a manifest that isn't a LeadStinger set, and a tile whose
+  file isn't in the zip. A refused upload leaves nothing behind.
+- Writes go beside their final name and are renamed into place, and a whole set is built
+  apart and swapped in, so a reader never sees half a change. A change cut short between the
+  manifest and its record still counts as a new revision.
+
+#### From cut lines
+
+`POST /api/leadstinger/set` with `"hosted": true` also keeps the set it makes as a hosted
+set: the finished job's `result.set` is its summary. The `.lsset` file in the clips library
+and its download are made as before.
+
+```bash
+# Upload a set file, see it, download it back
+curl -u api:$QC_API_TOKEN --data-binary @Bridge.lsset https://quip.example/api/sets
+curl -u api:$QC_API_TOKEN https://quip.example/api/sets
+curl -u api:$QC_API_TOKEN -OJ https://quip.example/api/sets/0f1e2d3c4b5a6978/lsset
+# Edit the manifest, naming the revision it was read at
+curl -u api:$QC_API_TOKEN -X PUT --data-binary @manifest.json \
+  'https://quip.example/api/sets/0f1e2d3c4b5a6978/manifest?base_revision=3'
+```
 
 ### Pairing
 
@@ -754,6 +935,8 @@ throw them out. Times are UTC ISO 8601 with `Z`.
   | `media.link` | make links a player such as VLC opens without a token | `GET /api/media/link` ([signed media links](#signed-media-links)); the links themselves need no token |
   | `play.receive` | play lines sent to this device | `GET /api/play/receive` and `POST /api/play/receive/{id}`, for the app's own [play target](#play-targets) only |
   | `play.send` | play lines on paired devices | `GET /api/play/targets` and `POST /api/play/targets/{id}` ([play targets](#play-targets)) |
+  | `sets.read` | read the soundboard sets kept here | `GET /api/sets`, `GET /api/sets/{id}`, its `media/{media}` and its `lsset` ([hosted sets](#hosted-sets)) |
+  | `sets.write` | add, change and delete the soundboard sets kept here | every write of the [hosted sets](#hosted-sets): `POST /api/sets`, `PUT` and `DELETE /api/sets/{id}`, and its `manifest`, `media`, `tiles`, `tiles/{tile}/file`, `rename` and `duplicate` |
 
   plus what every client may do: `GET /api/health`, `GET /api/clients/check`,
   `DELETE /api/clients/self`, and pairing again (`POST /api/pair`, `GET /api/pair/{id}`).

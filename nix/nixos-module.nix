@@ -668,6 +668,16 @@ in
       };
     };
 
+    sets.maxUploadMegabytes = lib.mkOption {
+      type = lib.types.ints.unsigned;
+      default = 2048;
+      description = ''
+        The largest LeadStinger set file (or clip) an app may upload to the hosted sets
+        (`/api/sets`, `QC_SETS_MAX_MB`), in MiB, and the most one set file may unpack to;
+        nginx's body limit on those routes follows it. 0 turns uploads off (503).
+      '';
+    };
+
     user = lib.mkOption {
       type = lib.types.str;
       default = "quipclipper-web";
@@ -860,6 +870,8 @@ in
         # The bundled nginx serves the clips dir directly at /clips/ (see the vhost
         # below). Without nginx, the backend serves clips itself under /api.
         QC_CLIPS_URL_PREFIX = "/clips";
+      } // {
+        QC_SETS_MAX_MB = toString cfg.sets.maxUploadMegabytes;
       } // lib.optionalAttrs cfg.hardwareAcceleration.enable {
         QC_VAAPI_DEVICE = cfg.hardwareAcceleration.device;
         LIBVA_DRIVER_NAME = cfg.hardwareAcceleration.driverName;
@@ -1002,6 +1014,18 @@ in
           recommendedProxySettings = false;
           extraConfig = apiProxyHeaders + ''
             client_max_body_size ${toString (stt.upload.maxMegabytes + 1)}m;
+            proxy_request_buffering off;
+            proxy_http_version 1.1;
+            proxy_read_timeout 300s;
+          '';
+        };
+        # Hosted LeadStinger sets (M28): set files and clips apps upload, up to the cap,
+        # passed to the backend as they arrive (it counts the bytes and stops at the cap).
+        locations."^~ /api/sets" = {
+          proxyPass = proxyTarget;
+          recommendedProxySettings = false;
+          extraConfig = apiProxyHeaders + ''
+            client_max_body_size ${toString (cfg.sets.maxUploadMegabytes + 1)}m;
             proxy_request_buffering off;
             proxy_http_version 1.1;
             proxy_read_timeout 300s;

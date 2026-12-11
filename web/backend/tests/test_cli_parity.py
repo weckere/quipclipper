@@ -27,6 +27,8 @@ from quipclipper_web.app import (
     JellyfinPlayRequest,
     PlaySendRequest,
     LeadStingerQuipRequest,
+    SetDuplicate,
+    SetRename,
     TranscribeRequest,
     FolderTranscribeRequest,
     UpdateSettings,
@@ -119,6 +121,8 @@ def _wire_names(cmd: reg.Command, where: str) -> set[str]:
     ("jellyfin.play", JellyfinPlayRequest),
     ("play.send", PlaySendRequest),
     ("update.settings", UpdateSettings),
+    ("sets.rename", SetRename),
+    ("sets.duplicate", SetDuplicate),
 ])
 def test_body_params_match_request_models(cmd_id, model):
     cmd = reg.BY_ID[cmd_id]
@@ -211,8 +215,12 @@ class AppTransport:
 
     def request(self, method, path, query, body, stream=False):
         self.calls.append((method, path))
-        r = self.client.request(method, path, params=query, json=body,
-                                headers={"X-API-Key": TOKEN})
+        if isinstance(body, (bytes, bytearray)):  # a FILE parameter's file, as it is
+            r = self.client.request(method, path, params=query, content=bytes(body),
+                                    headers={"X-API-Key": TOKEN})
+        else:
+            r = self.client.request(method, path, params=query, json=body,
+                                    headers={"X-API-Key": TOKEN})
         headers = {k.lower(): v for k, v in r.headers.items()}
         if stream:
             return Response(r.status_code, headers, lines=iter(r.text.splitlines()))
@@ -487,3 +495,67 @@ def test_round_trip_fetch_metadata(served, capsys, monkeypatch):
 
     code, out = _run(transport, ["index.fetch-metadata", str(media)], capsys)
     assert code == 0 and _last_json(out)["candidates"] == 0  # nothing left to fetch
+
+
+def test_round_trip_hosted_sets(served, capsys, tmp_path):
+    """M28: upload a set file, read it, edit it, download it and delete it, all by CLI."""
+    import io
+    import zipfile
+
+    transport, _media, _clips, _video = served
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w") as zf:
+        zf.writestr("manifest.json", json.dumps({
+            "format": "leadstinger-set", "version": 3,
+            "sets": [{"name": "Bridge", "tiles": [{"file": "Bridge/a.flac", "title": "A",
+                                                  "unknown": 1}]}]}))
+        zf.writestr("Bridge/a.flac", b"fLaC-a")
+    lsset = tmp_path / "bridge.lsset"
+    lsset.write_bytes(buf.getvalue())
+
+    code, out = _run(transport, ["sets.upload", str(lsset)], capsys)
+    assert code == 0, out
+    sid = _last_json(out)["sets"][0]["id"]
+    code, out = _run(transport, ["sets.list"], capsys)
+    assert code == 0 and [s["id"] for s in _last_json(out)["sets"]] == [sid]
+    code, out = _run(transport, ["sets.get", sid], capsys)
+    manifest = _last_json(out)["manifest"]
+    assert manifest["sets"][0]["tiles"][0]["unknown"] == 1
+
+    clip = tmp_path / "b.flac"
+    clip.write_bytes(b"fLaC-b")
+    code, out = _run(transport, ["sets.add-tile", sid, str(clip), "--title", "B",
+                                 "--base-revision", "1"], capsys)
+    assert code == 0 and _last_json(out)["revision"] == 2, out
+    code, out = _run(transport, ["sets.add-media", sid, str(clip)], capsys)
+    media_name = _last_json(out)["media"]
+    code, out = _run(transport, ["sets.replace-file", sid, "0", str(clip)], capsys)
+    assert code == 0 and _last_json(out)["revision"] == 3, out
+
+    code, out = _run(transport, ["sets.get", sid], capsys)
+    manifest = _last_json(out)["manifest"]
+    manifest["sets"][0]["notes"] = "edited by the CLI"
+    edited = tmp_path / "manifest.json"
+    edited.write_text(json.dumps(manifest))
+    code, out = _run(transport, ["sets.manifest", sid, str(edited), "--base-revision", "1"],
+                     capsys)
+    assert code != 0  # stale: the set is at revision 3
+    code, out = _run(transport, ["sets.manifest", sid, str(edited), "--base-revision", "3"],
+                     capsys)
+    assert code == 0 and _last_json(out)["revision"] == 4, out
+
+    dest = tmp_path / "down"
+    code, out = _run(transport, ["sets.media", sid, media_name, "--out-dir", str(dest)], capsys)
+    assert code == 0 and (dest / media_name).read_bytes() == b"fLaC-b"
+    code, out = _run(transport, ["sets.download", sid, "--out-dir", str(dest)], capsys)
+    assert code == 0 and zipfile.is_zipfile(dest / "Bridge.lsset"), out
+    code, out = _run(transport, ["sets.replace", sid, str(dest / "Bridge.lsset"),
+                                 "--base-revision", "4"], capsys)
+    assert code == 0 and _last_json(out)["sets"][0]["revision"] == 5, out
+
+    code, out = _run(transport, ["sets.rename", sid, "Engineering"], capsys)
+    assert _last_json(out)["name"] == "Engineering"
+    code, out = _run(transport, ["sets.duplicate", sid, "--name", "Copy"], capsys)
+    assert _last_json(out)["name"] == "Copy"
+    code, out = _run(transport, ["sets.delete", sid], capsys)
+    assert code == 0 and _last_json(out)["deleted"] == sid

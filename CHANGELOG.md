@@ -31,6 +31,24 @@ Every commit on `dev` that changes behaviour adds a line under **Unreleased**;
   Copy to library and the rest were plain text with nothing to say they could be pressed;
   each now has an outline, and the two that start a run are tinted violet.
 
+### Hosted LeadStinger sets (M28)
+
+- **The server keeps LeadStinger sets that apps pull and push.** A hosted set is a
+  LeadStinger set (`leadstinger-set` version 3, one set) kept unpacked under
+  `state_dir/sets/`, its clips and pictures named by their SHA-256, every pad setting kept
+  as it came, even ones QuipClipper doesn't know. `/api/sets` lists them (ETag), gives one
+  set's manifest, its media (cacheable, Range) and a `.lsset` download; it takes a set
+  file as new sets or as a replacement, a whole manifest, a new clip, picture or tile, a
+  rename, a copy and a delete. Each change adds 1 to the set's revision, and a write made
+  from an older revision is refused with `409` and the current one. Uploads are checked
+  (size cap `QC_SETS_MAX_MB`, default 2048, also the NixOS module's
+  `sets.maxUploadMegabytes` and nginx's body limit there; entry, set and tile counts; zip
+  bombs; paths out of the set). Paired apps ask for the new `sets.read` and `sets.write`
+  scopes. `leadstinger.set --hosted` (`"hosted": true`) keeps a set cut from lines too. CLI:
+  `sets.list`, `sets.get`, `sets.media`, `sets.download`, `sets.upload`, `sets.replace`,
+  `sets.manifest`, `sets.add-media`, `sets.add-tile`, `sets.replace-file`, `sets.rename`,
+  `sets.duplicate`, `sets.delete`. The contract is docs/API.md, "Hosted sets".
+
 ### LineFinder (M27)
 
 - **Play targets: send a line to a paired TV app and it plays it, e.g. in VLC.** A paired

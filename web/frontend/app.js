@@ -7483,6 +7483,8 @@ const SCOPE_LABELS = {
   "jellyfin.play": "start playback on Jellyfin devices",
   "media.link": "make links a player such as VLC opens without a token",
   "play.receive": "play lines sent to this device", "play.send": "play lines on paired devices",
+  "sets.read": "read the soundboard sets kept here",
+  "sets.write": "add, change and delete the soundboard sets kept here",
 };
 const pairCan = (scopes) => (scopes == null ? null
   : scopes.map((s) => SCOPE_LABELS[s] || s).join(" and ") || "nothing but check its key");

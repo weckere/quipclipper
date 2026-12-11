@@ -761,6 +761,9 @@ COMMANDS: tuple[Command, ...] = (
                           where=CLIENT, default=0.0),
                     Param("path", "str", "Media file for hits that don't carry one "
                           "(search.item results).", where=CLIENT),
+                    Param("hosted", "bool", "Also keep the set on the server as a hosted "
+                          "set (sets.list); the job's result names it as set.", where=BODY,
+                          default=False),
                     *_JOB_FOLLOW, *_OPEN_LINK),
             mode="client", response="job",
             ui="Send to LeadStinger button beside Make clip (when the server can't name "
@@ -832,6 +835,111 @@ COMMANDS: tuple[Command, ...] = (
             "address this CLI reached it at.", None, None,
             params=_OPEN_LINK, mode="client",
             ui="Connect LeadStinger (Settings ▸ Connected apps)"),
+
+    # --- hosted LeadStinger sets (M28): kept here, pulled and pushed by LeadStinger ---------
+    Command("sets.list", "List the hosted LeadStinger sets: id, name, revision, when each "
+            "was made and last changed, its tiles and bytes.", "GET", "/api/sets",
+            ui="—"),
+    Command("sets.get", "Show one hosted set: its summary, its LeadStinger manifest (one "
+            "set; tiles name their clips as media/SHA256.EXT) and its media files.",
+            "GET", "/api/sets/{set_id}",
+            params=(Param("set_id", "str", "Set id (from sets.list).", where=PATH,
+                          main=True, required=True),),
+            ui="—"),
+    Command("sets.media", "Download one of a hosted set's clips or pictures by its name "
+            "(SHA256.EXT, as the manifest names it) or its bare hash.", "GET",
+            "/api/sets/{set_id}/media/{media_name}",
+            params=(Param("set_id", "str", "Set id.", where=PATH, main=True, required=True),
+                    Param("media_name", "str", "SHA256.EXT or the bare hash.", where=PATH,
+                          main=True, required=True),
+                    Param("out_dir", "str", "Folder to save into.", where=CLIENT,
+                          default=".")),
+            response="file", ui="—"),
+    Command("sets.download", "Download a hosted set as a LeadStinger set file (.lsset), its "
+            "clips named after their tiles, for LeadStinger's File > Import Set.", "GET",
+            "/api/sets/{set_id}/lsset",
+            params=(Param("set_id", "str", "Set id.", where=PATH, main=True, required=True),
+                    Param("out_dir", "str", "Folder to save into.", where=CLIENT,
+                          default=".")),
+            response="file", ui="—"),
+    Command("sets.upload", "Upload a LeadStinger set file (.lsset or a zipped pack folder): "
+            "each set in it becomes a new hosted set (a taken name gets a number).", "POST",
+            "/api/sets",
+            params=(Param("file", "str", "The set file.", where=FILE, main=True,
+                          required=True),
+                    Param("name", "str", "Name the set this (a file with one set only).")),
+            ui="—"),
+    Command("sets.replace", "Replace a hosted set with the one set in a set file. Refused "
+            "(409, with the set's revision) unless --base-revision is its revision now.",
+            "PUT", "/api/sets/{set_id}",
+            params=(Param("set_id", "str", "Set id.", where=PATH, main=True, required=True),
+                    Param("file", "str", "The set file (one set).", where=FILE, main=True,
+                          required=True),
+                    Param("base_revision", "int", "The revision you read and changed.",
+                          required=True)),
+            destructive=True, ui="—"),
+    Command("sets.manifest", "Replace a hosted set's manifest with a JSON file (what sets.get "
+            "shows as manifest, edited). It may name only media the set has (sets.add-media "
+            "first); media it no longer names are removed. 409 when --base-revision is stale.",
+            "PUT", "/api/sets/{set_id}/manifest",
+            params=(Param("set_id", "str", "Set id.", where=PATH, main=True, required=True),
+                    Param("file", "str", "The manifest (JSON).", where=FILE, main=True,
+                          required=True),
+                    Param("base_revision", "int", "The revision you read and changed.",
+                          required=True)),
+            destructive=True, ui="—"),
+    Command("sets.add-media", "Add a clip or picture to a hosted set's media, for the next "
+            "sets.manifest to name (the reply gives its media/SHA256.EXT). The revision "
+            "doesn't change.", "POST", "/api/sets/{set_id}/media",
+            params=(Param("set_id", "str", "Set id.", where=PATH, main=True, required=True),
+                    Param("file", "str", "Audio or picture file.", where=FILE, main=True,
+                          required=True),
+                    Param("ext", "str", "Its type, e.g. flac. Default: told from its "
+                          "first bytes.")),
+            ui="—"),
+    Command("sets.add-tile", "Add a tile playing an audio file at the end of a hosted set.",
+            "POST", "/api/sets/{set_id}/tiles",
+            params=(Param("set_id", "str", "Set id.", where=PATH, main=True, required=True),
+                    Param("file", "str", "Audio file.", where=FILE, main=True,
+                          required=True),
+                    Param("title", "str", "The tile's title."),
+                    Param("ext", "str", "Its type, e.g. flac. Default: told from its "
+                          "first bytes."),
+                    Param("base_revision", "int", "Refuse (409) unless the set is at this "
+                          "revision.")),
+            ui="—"),
+    Command("sets.replace-file", "Give one tile of a hosted set a new audio file, keeping "
+            "every other setting of the tile.", "PUT",
+            "/api/sets/{set_id}/tiles/{tile}/file",
+            params=(Param("set_id", "str", "Set id.", where=PATH, main=True, required=True),
+                    Param("tile", "int", "The tile's place in the set, from 0.", where=PATH,
+                          main=True, required=True),
+                    Param("file", "str", "Audio file.", where=FILE, main=True,
+                          required=True),
+                    Param("ext", "str", "Its type, e.g. flac. Default: told from its "
+                          "first bytes."),
+                    Param("base_revision", "int", "Refuse (409) unless the set is at this "
+                          "revision.")),
+            destructive=True, ui="—"),
+    Command("sets.rename", "Rename a hosted set (a taken name gets a number).", "POST",
+            "/api/sets/{set_id}/rename",
+            params=(Param("set_id", "str", "Set id.", where=PATH, main=True, required=True),
+                    Param("name", "str", "The new name.", where=BODY, main=True,
+                          required=True),
+                    Param("base_revision", "int", "Refuse (409) unless the set is at this "
+                          "revision.", where=BODY)),
+            ui="—"),
+    Command("sets.duplicate", "Copy a hosted set into a new one (named NAME 2 unless "
+            "--name says otherwise).", "POST", "/api/sets/{set_id}/duplicate",
+            params=(Param("set_id", "str", "Set id.", where=PATH, main=True, required=True),
+                    Param("name", "str", "The copy's name.", where=BODY)),
+            ui="—"),
+    Command("sets.delete", "Delete a hosted set and its media.", "DELETE",
+            "/api/sets/{set_id}",
+            params=(Param("set_id", "str", "Set id.", where=PATH, main=True, required=True),
+                    Param("base_revision", "int", "Refuse (409) unless the set is at this "
+                          "revision.")),
+            destructive=True, ui="—"),
 
     # --- pairing: an app such as LeadStinger asks for access, a person lets it in ----------
     Command("pair.list", "List the apps waiting for access (pairing requests): their name, "

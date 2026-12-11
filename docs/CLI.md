@@ -276,11 +276,29 @@ by default land where they always did.
 
 | Command | What it does | Arguments | API | Web UI |
 |---|---|---|---|---|
-| `leadstinger.set` | Make a LeadStinger set file (.lsset) from JSON lines on stdin: search hits, bookmarks or clips-library entries, each cut as FLAC with its padding and trimmed to its line. When the server can name its address, it then opens the set's leadstinger://quip link, so LeadStinger imports it as tiles. | `NAME` `--before` `--after` `--path` `--wait` `--out-dir` `--open` | `POST /api/leadstinger/set` | Send to LeadStinger button beside Make clip (when the server can't name its own address), the toggle beside Clip / Export selected, or the Send to LeadStinger button on a search result row (no address: a one-tile set) |
+| `leadstinger.set` | Make a LeadStinger set file (.lsset) from JSON lines on stdin: search hits, bookmarks or clips-library entries, each cut as FLAC with its padding and trimmed to its line. When the server can name its address, it then opens the set's leadstinger://quip link, so LeadStinger imports it as tiles. | `NAME` `--before` `--after` `--path` `--hosted` `--wait` `--out-dir` `--open` | `POST /api/leadstinger/set` | Send to LeadStinger button beside Make clip (when the server can't name its own address), the toggle beside Clip / Export selected, or the Send to LeadStinger button on a search result row (no address: a one-tile set) |
 | `leadstinger.send` | Put the clips on stdin straight into LeadStinger on this machine: a new set, or appended to an existing one with --set. | `NAME` `--set` `--before` `--after` `--path` `--leadstinger-cli` `--data-dir` | (client) | — |
 | `leadstinger.quip` | Send one line to LeadStinger: cut it as FLAC with its padding into the clips library (LeadStinger/) and open its leadstinger://quip link, so LeadStinger downloads it into a tile trimmed to the line. The link names QC_PUBLIC_URL, else the advertised URL, else the address this CLI reached the server at. | `PATH` `--start` `--end` `--title` `--before` `--after` `--set` `--track` `--open` | `POST /api/leadstinger/quip` | Send to LeadStinger button beside Make clip, the toggle with Clip / Export selected on one line, or the Send to LeadStinger button on a search result row |
 | `leadstinger.link` | The leadstinger://quip link for a clip already in the clips library, opened here so LeadStinger downloads it into a new tile (a set file, .lsset: its tiles, as a set; no --title, --start, --end or --set). The server it names is chosen as for leadstinger.quip. | `CLIP` `--title` `--start` `--end` `--set` `--open` | `GET /api/leadstinger/link` | Send to LeadStinger on a clip or set row (Clips library), or the toggle with Export selected on one clip |
 | `leadstinger.connect` | Open LeadStinger's Connect prompt for this server (a leadstinger://pair link): LeadStinger asks to connect, then pairs, so nobody pastes a token. The server is QC_PUBLIC_URL, else the advertised URL, else the address this CLI reached it at. | `--open` | (client) | Connect LeadStinger (Settings ▸ Connected apps) |
+
+## sets
+
+| Command | What it does | Arguments | API | Web UI |
+|---|---|---|---|---|
+| `sets.list` | List the hosted LeadStinger sets: id, name, revision, when each was made and last changed, its tiles and bytes. |  | `GET /api/sets` | — |
+| `sets.get` | Show one hosted set: its summary, its LeadStinger manifest (one set; tiles name their clips as media/SHA256.EXT) and its media files. | `SET_ID` | `GET /api/sets/{set_id}` | — |
+| `sets.media` | Download one of a hosted set's clips or pictures by its name (SHA256.EXT, as the manifest names it) or its bare hash. | `SET_ID` `MEDIA_NAME` `--out-dir` | `GET /api/sets/{set_id}/media/{media_name}` | — |
+| `sets.download` | Download a hosted set as a LeadStinger set file (.lsset), its clips named after their tiles, for LeadStinger's File > Import Set. | `SET_ID` `--out-dir` | `GET /api/sets/{set_id}/lsset` | — |
+| `sets.upload` | Upload a LeadStinger set file (.lsset or a zipped pack folder): each set in it becomes a new hosted set (a taken name gets a number). | `FILE` `--name` | `POST /api/sets` | — |
+| `sets.replace` ⚠ | Replace a hosted set with the one set in a set file. Refused (409, with the set's revision) unless --base-revision is its revision now. | `SET_ID` `FILE` `--base-revision` | `PUT /api/sets/{set_id}` | — |
+| `sets.manifest` ⚠ | Replace a hosted set's manifest with a JSON file (what sets.get shows as manifest, edited). It may name only media the set has (sets.add-media first); media it no longer names are removed. 409 when --base-revision is stale. | `SET_ID` `FILE` `--base-revision` | `PUT /api/sets/{set_id}/manifest` | — |
+| `sets.add-media` | Add a clip or picture to a hosted set's media, for the next sets.manifest to name (the reply gives its media/SHA256.EXT). The revision doesn't change. | `SET_ID` `FILE` `--ext` | `POST /api/sets/{set_id}/media` | — |
+| `sets.add-tile` | Add a tile playing an audio file at the end of a hosted set. | `SET_ID` `FILE` `--title` `--ext` `--base-revision` | `POST /api/sets/{set_id}/tiles` | — |
+| `sets.replace-file` ⚠ | Give one tile of a hosted set a new audio file, keeping every other setting of the tile. | `SET_ID` `TILE` `FILE` `--ext` `--base-revision` | `PUT /api/sets/{set_id}/tiles/{tile}/file` | — |
+| `sets.rename` | Rename a hosted set (a taken name gets a number). | `SET_ID` `NAME` `--base-revision` | `POST /api/sets/{set_id}/rename` | — |
+| `sets.duplicate` | Copy a hosted set into a new one (named NAME 2 unless --name says otherwise). | `SET_ID` `--name` | `POST /api/sets/{set_id}/duplicate` | — |
+| `sets.delete` ⚠ | Delete a hosted set and its media. | `SET_ID` `--base-revision` | `DELETE /api/sets/{set_id}` | — |
 
 ## pair
 

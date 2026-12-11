@@ -35,6 +35,7 @@ from typing import Annotated
 from urllib.parse import quote
 
 from fastapi import FastAPI, HTTPException, Query, Request
+from starlette.background import BackgroundTask
 from fastapi.concurrency import run_in_threadpool
 from fastapi.encoders import jsonable_encoder
 from fastapi.exceptions import RequestValidationError
@@ -88,7 +89,7 @@ from quipclipper.subtitles import (
 )
 from quipclipper_web import (
     __version__, clipmeta, deeplinks, epub_items, file_index, jellyfin, jellyfin_index, lib_index,
-    library, lslink, lsset, media, pairing, peaks, youtube_items,
+    library, lslink, lsset, media, pairing, peaks, sets as sets_mod, youtube_items,
 )
 from quipclipper_web import caller as caller_mod
 from quipclipper_web import folder_cache
@@ -313,6 +314,22 @@ class LeadStingerSetRequest(BaseModel):
     # show or movie, else "QuipClipper <date>". LeadStinger numbers a taken name.
     name: str | None = Field(None, min_length=1, max_length=80)
     items: list[LeadStingerItem] = Field(..., min_length=1, max_length=200)
+    # Also keep the set on this server as a hosted set (M28): the job's result then
+    # carries it as `set` (its summary), beside the .lsset file it makes anyway.
+    hosted: bool = False
+
+
+class SetRename(BaseModel):
+    """JSON body for POST /api/sets/{id}/rename (M28)."""
+
+    name: str = Field(..., min_length=1, max_length=80)
+    base_revision: int | None = Field(None, ge=1)
+
+
+class SetDuplicate(BaseModel):
+    """JSON body for POST /api/sets/{id}/duplicate (M28)."""
+
+    name: str | None = Field(None, min_length=1, max_length=80)
 
 
 class LeadStingerQuipRequest(BaseModel):
@@ -675,6 +692,9 @@ def create_app(settings: Settings | None = None,
     # and no contention with clips or downloads.
     yt_jobs = JobRegistry(max_workers=2)
     bookmarks = BookmarkStore(settings.state_dir)
+    set_store = sets_mod.SetStore(
+        settings.state_dir / "sets",
+        sets_mod.Limits(max_bytes=settings.sets_max_bytes or sets_mod.Limits().max_bytes))
     # Where each word is in the cached subtitles (M27): a library-wide line search scores
     # only the cues that could match. The cache keeps it current; a thread started with
     # the server fills it in for entries cached before it existed.
@@ -4493,6 +4513,7 @@ def create_app(settings: Settings | None = None,
         the set's ``leadstinger://quip`` link, which opens it in LeadStinger (M25).
         """
         items = list(req.items)
+        hosted = req.hosted
         try:
             server = _link_server(request)
         except lslink.LinkError:
@@ -4572,6 +4593,12 @@ def create_app(settings: Settings | None = None,
                         job.result = {"link": lslink.build_link(server, clip), "clip": clip}
                     except lslink.LinkError as exc:  # the set file stands without its link
                         clipmeta.log.warning("set link for %s: %s", out, exc)
+                if hosted:
+                    try:
+                        made = set_store.upload(out)
+                    except sets_mod.SetError as exc:
+                        raise RuntimeError(f"keeping it as a hosted set: {exc}") from None
+                    job.result = {**(job.result or {}), "set": made["sets"][0]}
                 job.progress = f"{n}/{n}"
                 return [out]
             finally:
@@ -4582,6 +4609,171 @@ def create_app(settings: Settings | None = None,
         job = jobs.submit(build, label=f"LeadStinger set{named} ({n} clip{plural})",
                           cancellable=True)
         return {"job_id": job.id, "status": job.status.value}
+
+    # --- Hosted LeadStinger sets (M28, sets.py) ----------------------------------------------
+
+    def _set_error(exc: sets_mod.SetError) -> JSONResponse:
+        body: dict = {"detail": str(exc)}
+        if isinstance(exc, sets_mod.Conflict):
+            body["revision"] = exc.revision
+        return JSONResponse(body, status_code=exc.status)
+
+    async def _receive_set_body(request: Request) -> Path:
+        """The request body, streamed to a temp file in the store; 413 past the cap."""
+        limit = settings.sets_max_bytes
+        if not limit:
+            raise HTTPException(status_code=503, detail="Uploading sets is off on this "
+                                "server (QC_SETS_MAX_MB=0).")
+        too_big = HTTPException(status_code=413, detail=f"The file is larger than "
+                                f"{limit / 1048576:g} MB, the most this server takes.")
+        declared = request.headers.get("content-length", "")
+        if declared.isdigit() and int(declared) > limit:
+            raise too_big
+        dest = set_store.temp_file()
+        size = 0
+        try:
+            fd = os.open(dest, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+            with os.fdopen(fd, "wb") as fh:
+                async for chunk in request.stream():
+                    size += len(chunk)
+                    if size > limit:
+                        raise too_big
+                    await run_in_threadpool(fh.write, chunk)
+        except BaseException:
+            dest.unlink(missing_ok=True)
+            raise
+        if not size:
+            dest.unlink(missing_ok=True)
+            raise HTTPException(status_code=400, detail="The request has no file in it: "
+                                "send it as the request body.")
+        return dest
+
+    async def _with_upload(request: Request, action):
+        """Run ``action(temp file)`` in the threadpool; the temp file never outlives it."""
+        src = await _receive_set_body(request)
+        try:
+            return await run_in_threadpool(action, src)
+        except sets_mod.SetError as exc:
+            return _set_error(exc)
+        finally:
+            src.unlink(missing_ok=True)
+
+    @app.get("/api/sets")
+    def sets_list(request: Request):
+        """Every hosted set's summary, by name. ETag: If-None-Match answers 304."""
+        listed = set_store.list()
+        tag = set_store.list_etag(listed)
+        if clipmeta.etag_matches(request.headers.get("if-none-match"), tag):
+            return Response(status_code=304, headers={"ETag": tag})
+        return JSONResponse({"sets": listed, "etag": tag}, headers={"ETag": tag})
+
+    @app.post("/api/sets")
+    async def sets_upload(request: Request,
+                          name: str | None = Query(None, min_length=1, max_length=80)):
+        """A set file (.lsset) as the body: each set in it becomes a hosted set."""
+        return await _with_upload(request, lambda src: set_store.upload(src, name=name))
+
+    @app.get("/api/sets/{set_id}")
+    def sets_get(set_id: str, request: Request):
+        """One set: its summary, its manifest and its media. ETag ``"<id>-<revision>"``."""
+        try:
+            got = set_store.get(set_id)
+        except sets_mod.SetError as exc:
+            return _set_error(exc)
+        tag = set_store.set_etag(got)
+        if clipmeta.etag_matches(request.headers.get("if-none-match"), tag):
+            return Response(status_code=304, headers={"ETag": tag})
+        return JSONResponse(got, headers={"ETag": tag})
+
+    @app.put("/api/sets/{set_id}")
+    async def sets_replace(set_id: str, request: Request,
+                           base_revision: int = Query(..., ge=1)):
+        """A set file with one set as the body replaces the set (409 when stale)."""
+        return await _with_upload(
+            request, lambda src: set_store.replace(set_id, src, base_revision))
+
+    @app.delete("/api/sets/{set_id}")
+    def sets_delete(set_id: str, base_revision: int | None = Query(None, ge=1)):
+        try:
+            return set_store.delete(set_id, base_revision)
+        except sets_mod.SetError as exc:
+            return _set_error(exc)
+
+    @app.get("/api/sets/{set_id}/media/{media_name}")
+    def sets_media(set_id: str, media_name: str):
+        """One clip or picture by its content hash: cacheable for good, Range-aware."""
+        try:
+            path = set_store.media_path(set_id, media_name)
+        except sets_mod.SetError as exc:
+            return _set_error(exc)
+        sha = path.name.split(".", 1)[0]
+        return FileResponse(path, media_type=sets_mod.media_type(path.name), headers={
+            "ETag": f'"{sha}"', "Cache-Control": "private, max-age=31536000, immutable"})
+
+    @app.get("/api/sets/{set_id}/lsset")
+    def sets_download(set_id: str):
+        """The set as a LeadStinger set file, clips named after their tiles."""
+        try:
+            out, filename = set_store.export(set_id)
+        except sets_mod.SetError as exc:
+            return _set_error(exc)
+        return FileResponse(out, media_type="application/x-leadstinger-set",
+                            filename=filename,
+                            background=BackgroundTask(out.unlink, missing_ok=True))
+
+    @app.put("/api/sets/{set_id}/manifest")
+    async def sets_put_manifest(set_id: str, request: Request,
+                                base_revision: int = Query(..., ge=1)):
+        """The whole manifest as the JSON body replaces it (409 when stale)."""
+        limit = set_store.limits.max_manifest_bytes
+        raw = bytearray()
+        async for chunk in request.stream():
+            raw += chunk
+            if len(raw) > limit:
+                raise HTTPException(status_code=413, detail=f"The manifest is larger than "
+                                    f"{limit >> 20} MB.")
+        try:
+            return await run_in_threadpool(set_store.put_manifest, set_id, bytes(raw),
+                                           base_revision)
+        except sets_mod.SetError as exc:
+            return _set_error(exc)
+
+    @app.post("/api/sets/{set_id}/media")
+    async def sets_add_media(set_id: str, request: Request,
+                             ext: str | None = Query(None, max_length=9)):
+        """One clip or picture as the body, for the next manifest to name."""
+        return await _with_upload(request, lambda src: set_store.add_media(set_id, src, ext))
+
+    @app.post("/api/sets/{set_id}/tiles")
+    async def sets_add_tile(set_id: str, request: Request,
+                            title: str | None = Query(None, max_length=200),
+                            ext: str | None = Query(None, max_length=9),
+                            base_revision: int | None = Query(None, ge=1)):
+        """A clip as the body becomes a new tile at the end of the set."""
+        return await _with_upload(request, lambda src: set_store.add_tile(
+            set_id, src, title=title, ext=ext, base_revision=base_revision))
+
+    @app.put("/api/sets/{set_id}/tiles/{tile}/file")
+    async def sets_replace_file(set_id: str, tile: int, request: Request,
+                                ext: str | None = Query(None, max_length=9),
+                                base_revision: int | None = Query(None, ge=1)):
+        """A clip as the body replaces tile ``tile``'s (from 0); the rest of it stays."""
+        return await _with_upload(request, lambda src: set_store.replace_tile_file(
+            set_id, tile, src, ext=ext, base_revision=base_revision))
+
+    @app.post("/api/sets/{set_id}/rename")
+    def sets_rename(set_id: str, req: SetRename):
+        try:
+            return set_store.rename(set_id, req.name, req.base_revision)
+        except sets_mod.SetError as exc:
+            return _set_error(exc)
+
+    @app.post("/api/sets/{set_id}/duplicate")
+    def sets_duplicate(set_id: str, req: SetDuplicate):
+        try:
+            return set_store.duplicate(set_id, req.name)
+        except sets_mod.SetError as exc:
+            return _set_error(exc)
 
     # --- Send to LeadStinger by link (M14 phase 3, LeadStinger's D-076) --------------------
 

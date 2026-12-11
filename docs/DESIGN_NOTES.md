@@ -922,6 +922,39 @@ H.264); a seek elsewhere takes the same. hls.js puts the element's clock one B-f
 it on a far seek (the audio stays continuous, but the playlist must then match the encoder's
 keyframe cuts or the frontend keep an offset), and MPEG-TS segments (no HEVC on iOS).
 
+**Hosted LeadStinger sets are LeadStinger's own set files, unpacked** (D-155, D-156,
+`web/backend/quipclipper_web/sets.py`). Until M28 the link to LeadStinger went one way:
+QuipClipper wrote a `.lsset` and LeadStinger imported it. Now the server keeps sets that
+LeadStinger pulls and pushes on request (no live sync) and that an editor changes in place.
+A hosted set is a `leadstinger-set` version 3 manifest holding **one** set, plus its media,
+in `state_dir/sets/<id>/`, so the folder is itself a pack LeadStinger can read:
+
+- *No model of a tile.* The server reads only the fields it must (the set's name and tiles,
+  each tile's `file` and `picture`, `theme_file`, `format`, `version`) and stores the rest
+  as it came. LeadStinger adds pad settings often; a server that parsed tiles into its own
+  types would drop each new one on the next round trip.
+- *Media by content.* Clips and pictures are `media/<sha256>.<ext>`: a client caches them
+  by name across sets and revisions, a re-upload of the same clip costs nothing, and a name
+  can be served `immutable`. Media no manifest names are pruned by the next manifest write,
+  so the store needs no background collector.
+- *One set per hosted set,* each with a revision: conflicts stay per board, not per
+  library. A multi-set file is split, and action targets into other sets are dropped (with
+  a warning), since targets name sets by their place in the file.
+- *A revision, not a lock.* Every manifest change adds 1; a writer names the revision it
+  read (`base_revision`) and a stale one is a `409` carrying the current revision. Whole-set
+  writes must name it; small ones may. `set.json` records the manifest's SHA-256, so a
+  change cut short between the two files still reads as a new revision.
+- *Untrusted zips.* An upload is never extracted by its entry names: only the files the
+  manifest names are read, into hash-named files, and the bytes really unpacked count
+  against `QC_SETS_MAX_MB`, so neither a path nor a zip bomb can reach past the set's own
+  folder or the cap.
+
+*Alternatives considered:* a server-side tile model (drops unknown fields), one media pool
+shared by every set (dedupes across sets, but a delete must scan them all), a JSON
+merge-patch of the manifest (arrays are replaced whole, so a tile can't be patched; an
+editor sends the whole manifest instead), `If-Match` instead of `base_revision` (awkward
+from the CLI), and hosting a whole multi-set file as one unit.
+
 ---
 
 ## 19. Releases and the version

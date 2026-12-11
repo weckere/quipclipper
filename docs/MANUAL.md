@@ -1132,6 +1132,34 @@ server can name its address, opens the set's link the same way (`--no-open` only
 it; the set file is downloaded too); `leadstinger.send` imports one with LeadStinger on
 this machine (see [`CLI.md`](CLI.md)).
 
+#### Sets kept on the server (hosted sets)
+
+QuipClipper can also keep LeadStinger **sets** for you, so every machine with LeadStinger
+on the network plays the same boards. A hosted set is a LeadStinger set, clips and every
+pad setting included, stored on the server. Nothing syncs by itself: LeadStinger (or a
+script) pulls a set when you ask and pushes your changes when you ask. Each set has a
+**revision** number, and a push made from an older revision is refused rather than
+overwriting someone else's change: pull again, then push.
+
+From the command line (it needs a server, `--server`/`QC_URL`):
+
+```bash
+quipclipper sets.upload "Bridge.lsset"              # every set in the file becomes a hosted set
+quipclipper sets.list                               # id, name, revision, tiles
+quipclipper sets.download 0f1e2d3c4b5a6978          # back as Bridge.lsset, for File ▸ Import Set…
+quipclipper sets.add-tile 0f1e2d3c4b5a6978 alarm.flac --title "Red Alert"
+quipclipper sets.rename 0f1e2d3c4b5a6978 "Bridge crew"
+quipclipper sets.delete 0f1e2d3c4b5a6978
+```
+
+`leadstinger.set --hosted` keeps the set it cuts from your lines as a hosted set too. To
+edit a set by hand, `sets.get ID` shows its manifest; save that, change it, and send it back
+with `sets.manifest ID manifest.json --base-revision N` (fields you don't touch, even ones
+QuipClipper doesn't know, are kept). An app LeadStinger pairs with asks for the
+`sets.read` and `sets.write` scopes ("read" and "add, change and delete the soundboard sets
+kept here" on the banner). One upload may be up to 2 GB (`QC_SETS_MAX_MB`; NixOS:
+`sets.maxUploadMegabytes`). The API is in [API.md](API.md#hosted-sets).
+
 ### Now playing (Jellyfin)
 
 Watching something on a Jellyfin client and hear a line worth keeping? QuipClipper can

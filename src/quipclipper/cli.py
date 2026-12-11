@@ -409,10 +409,16 @@ def _fmt_job(job: dict) -> None:
     if isinstance(result, dict) and "written" in result:  # item.fetch-metadata's sidecars
         for name in result["written"]:
             typer.secho(f"  wrote {name}", fg="green")
-    elif isinstance(result, dict) and "link" not in result:  # e.g. clips.backfill's counts
+    elif isinstance(result, dict) and ("link" in result or "set" in result):
+        # leadstinger.set: its Send to LeadStinger link (M25), its hosted set (M28)
+        if result.get("link"):
+            typer.echo(f"  link: {result['link']}")
+        if isinstance(result.get("set"), dict):
+            hs = result["set"]
+            typer.echo(f"  hosted set: {hs.get('name')} ({hs.get('id')}, "
+                       f"revision {hs.get('revision')})")
+    elif isinstance(result, dict):  # e.g. clips.backfill's counts
         typer.echo("  " + ", ".join(f"{k} {v}" for k, v in result.items()))
-    elif isinstance(result, dict):  # a Send to LeadStinger link (leadstinger.set, M25)
-        typer.echo(f"  link: {result['link']}")
     if job.get("error"):
         typer.secho(f"  error: {job['error']}", fg="red")
     if job.get("job_id") and not job.get("id"):
@@ -1673,6 +1679,8 @@ def _start_leadstinger_set(c: Context, v: dict, name: Optional[str]) -> dict:
                                               v.get("after") or 0.0)}
     if name:
         body["name"] = name
+    if v.get("hosted"):
+        body["hosted"] = True  # keep it on the server too (M28)
     cmd = reg.BY_ID["leadstinger.set"]
     return call(c, cmd.method, cmd.path, body=body).json()
 

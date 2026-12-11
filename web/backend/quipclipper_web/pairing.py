@@ -94,6 +94,12 @@ SCOPES: dict[str, tuple[str, frozenset[tuple[str, str]]]] = {
                      frozenset({("GET", "/api/play/receive")})),
     "play.send": ("play lines on paired devices",
                   frozenset({("GET", "/api/play/targets")})),
+    # Hosted LeadStinger sets (M28): pull them (list, read, media, download) and push them
+    # (upload, replace, edit, delete). Neither implies the other.
+    "sets.read": ("read the soundboard sets kept here",
+                  frozenset({("GET", "/api/sets")})),
+    "sets.write": ("add, change and delete the soundboard sets kept here",
+                   frozenset({("POST", "/api/sets")})),
 }
 # Routes with a parameter a scope opens, as (method, pattern): the transcribe scope follows
 # and cancels its jobs (the app checks the job is the token's own, :attr:`Job.owner`).
@@ -106,6 +112,17 @@ SCOPE_PATTERNS: dict[str, tuple[tuple[str, re.Pattern], ...]] = {
     "media.link": (("GET", _SIGNED_MEDIA), ("HEAD", _SIGNED_MEDIA)),
     "play.receive": (("POST", re.compile(r"^/api/play/receive/[^/]+$")),),
     "play.send": (("POST", re.compile(r"^/api/play/targets/[^/]+$")),),
+    "sets.read": tuple(
+        (m, re.compile(rx)) for m in ("GET", "HEAD") for rx in (
+            r"^/api/sets/[^/]+$", r"^/api/sets/[^/]+/media/[^/]+$",
+            r"^/api/sets/[^/]+/lsset$")),
+    "sets.write": (
+        ("PUT", re.compile(r"^/api/sets/[^/]+$")),
+        ("DELETE", re.compile(r"^/api/sets/[^/]+$")),
+        ("PUT", re.compile(r"^/api/sets/[^/]+/manifest$")),
+        ("POST", re.compile(r"^/api/sets/[^/]+/(media|tiles|rename|duplicate)$")),
+        ("PUT", re.compile(r"^/api/sets/[^/]+/tiles/[0-9]+/file$")),
+    ),
 }
 # What any client token may do, scoped or not: check itself (the nginx password gate asks),
 # disconnect itself, see the server is up, and pair again.
