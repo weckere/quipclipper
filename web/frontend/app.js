@@ -6911,14 +6911,21 @@ document.addEventListener("click", (e) => {
 // --- Now playing: what Jellyfin clients are playing (M15) --------------------
 //
 // GET /api/jellyfin/sessions (jellyfin.sessions) lists each Jellyfin client that is
-// playing or paused, its playhead and the file in the library. The card on the library
-// home polls it while it is on screen. Open (clip.nowplaying in the CLI) opens that file
+// playing or paused, its playhead and the file in the library. The library home polls it
+// and shows the card only while something is playing (or Jellyfin couldn't be asked). Open (clip.nowplaying in the CLI) opens that file
 // in the workspace at the playhead with the line at or before it selected, so ✂ Make
 // clip cuts what was just heard. The "Now playing" scope jumps straight there.
 
 const NOWPLAYING_POLL_MS = 5000;
 let nowPlayingTimer = null;
 let nowPlayingSessions = [];
+let nowPlayingError = "";
+
+// The card is hidden while nothing is playing: it would only say so.
+function showNowPlayingCard() {
+  $("nowplaying-card").hidden =
+    !nowPlayingShown() || !(nowPlayingSessions.length || nowPlayingError);
+}
 
 const nowPlayingShown = () =>
   !!appConfig.jellyfin && currentView === "browser" && currentBrowsePath === null;
@@ -6933,18 +6940,21 @@ function nowPlayingTitle(s) {
 async function refreshNowPlaying() {
   clearTimeout(nowPlayingTimer);
   nowPlayingTimer = null;
-  $("nowplaying-card").hidden = !nowPlayingShown();
+  showNowPlayingCard();
   if (!nowPlayingShown()) return;
   if (!document.hidden) {
     try {
       nowPlayingSessions = (await getJSON("/api/jellyfin/sessions")).sessions || [];
+      nowPlayingError = "";
       renderNowPlaying();
     } catch (err) {
       nowPlayingSessions = [];
+      nowPlayingError = `Couldn't ask Jellyfin: ${err.message}`;
       $("nowplaying-list").innerHTML = "";
       $("nowplaying-status").hidden = false;
-      $("nowplaying-status").textContent = `Couldn't ask Jellyfin: ${err.message}`;
+      $("nowplaying-status").textContent = nowPlayingError;
     }
+    showNowPlayingCard();
   }
   // Still on the library home (a browse may have left it while we waited)? Keep polling.
   if (nowPlayingShown() && !nowPlayingTimer) {
@@ -6958,8 +6968,7 @@ function renderNowPlaying() {
   // It re-renders every poll: keep keyboard focus on the same row's Open button.
   const hadIdx = [...list.querySelectorAll("button")].indexOf(document.activeElement);
   list.innerHTML = "";
-  status.hidden = nowPlayingSessions.length > 0;
-  status.textContent = "Nothing is playing on Jellyfin.";
+  status.hidden = true;  // only an error shows there; with nothing playing the card is hidden
   for (const s of nowPlayingSessions) {
     const li = document.createElement("li");
     li.className = "nowplaying-row";
@@ -6991,14 +7000,23 @@ function openNowPlaying(s) {
 }
 
 /** The "Now playing" scope: open the one session playing a library file, or show the
- *  card to choose from (or to say why there's nothing to open). */
+ *  card to choose from (or to say why there's nothing to open). With nothing playing there
+ *  is no card, so a note over the library says so. */
 async function jumpToNowPlaying() {
+  let sessions = null;
   try {
-    const sessions = (await getJSON("/api/jellyfin/sessions")).sessions || [];
+    sessions = (await getJSON("/api/jellyfin/sessions")).sessions || [];
     const playable = sessions.filter((s) => s.path);
     if (playable.length === 1) { openNowPlaying(playable[0]); return; }
   } catch {}  // the card says what went wrong
   await browse(null);
+  if (sessions && !sessions.length) {
+    const msg = "Nothing is playing on Jellyfin.";
+    $("route-note").textContent = msg;
+    $("route-note").hidden = false;
+    announce(msg);
+    return;
+  }
   $("nowplaying-card").scrollIntoView({ block: "nearest" });
 }
 

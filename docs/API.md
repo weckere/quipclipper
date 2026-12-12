@@ -1452,7 +1452,7 @@ server and nginx see only `/`:
 | `#/item?path=…&t=…[&sel=A-B][&track=N]` | The workspace: seeks to `t` seconds, selects the lines covering `A`–`B`, shows subtitle track `N`. |
 | `#/bookmarks` | Every bookmark. |
 | `#/clips?folder=…` | The clips library (or one of its folders). |
-| `#/nowplaying` | What Jellyfin is playing: the file at its playhead when one client is playing, else the Now playing card. |
+| `#/nowplaying` | What Jellyfin is playing: the file at its playhead when one client is playing, else the Now playing card (a note over the library when nothing is playing). |
 
 Values are percent-encoded (`/` and `:` are left as they are) and times are seconds with up
 to three decimals, e.g.

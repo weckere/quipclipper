@@ -230,7 +230,7 @@ the [Bazarr, Sonarr and Radarr hooks](HOOKS.md) do it. The check's interval is
 `QC_INDEX_CHECK_INTERVAL` (seconds, `0` = off; NixOS: `indexCheckInterval`).
 
 With Jellyfin set up, a **Now playing** card at the top of the library lists what each
-Jellyfin client is playing; see [Now playing (Jellyfin)](#now-playing-jellyfin).
+Jellyfin client is playing, while something is; see [Now playing (Jellyfin)](#now-playing-jellyfin).
 
 ### Searching dialogue
 
@@ -1245,12 +1245,14 @@ search for. QuipClipper still reads the media from its own media roots and cuts 
 itself; Jellyfin only says what is playing and, below, what each file is called.
 
 **In the web app**, a **Now playing** card at the top of the library lists each Jellyfin
-client that is playing or paused: the title, the device and user, and the position. It
-refreshes every 5 seconds while it is on screen. **Open at 12:34** opens the file in the
+client that is playing or paused: the title, the device and user, and the position. The
+card is there only while something is playing or paused; the library checks every 5
+seconds. **Open at 12:34** opens the file in the
 workspace with the line at or before the playhead selected, so **✂ Make clip** cuts what
 was just heard (nudge the selection a line up or down first if needed). The search box's
 scope menu has **Now playing** too: it opens the one session that is playing a library
-file, or shows the card when there are several.
+file, shows the card when there are several, and says so over the library when nothing
+is playing.
 
 **From the CLI** (needs a server):
 
@@ -1416,7 +1418,7 @@ media; the integration behaviour was verified against real `ffmpeg` and
 | `Send to LeadStinger can't tell this server's address` (503), or the toggle only makes set files | Set `QC_PUBLIC_URL` (NixOS: `publicUrl`) to the server's base URL; see [Sending clips to LeadStinger](#sending-clips-to-leadstinger). |
 | LeadStinger refuses the link as not connected | Connect it: Settings ▸ Connected apps ▸ **Connect LeadStinger** ([pairing](#connecting-leadstinger-pairing)), or `leadstinger-cli quip.connect <the link's server> --token -` on that machine. |
 | No banner appears when LeadStinger asks to connect | The banner checks every 20 s (every 3 s while a request waits, or right after Connect LeadStinger), only while the page is visible; reload the page. `QC_PAIRING=0` turns pairing off. |
-| No Now playing card | Jellyfin isn't configured: set `QC_JELLYFIN_URL` and the API key (`/api/health` says `jellyfin: true` when it is). |
+| No Now playing card | Nothing is playing or paused on Jellyfin (the card shows only while something is), or Jellyfin isn't configured: set `QC_JELLYFIN_URL` and the API key (`/api/health` says `jellyfin: true` when it is). |
 | `Jellyfin answered 401 (check the API key)` / `Jellyfin is unreachable` (502) | The key is wrong or revoked, or `QC_JELLYFIN_URL` isn't reachable from the server. |
 | Now playing says "Not in QuipClipper's library" | Jellyfin's path for that file has no `QC_JELLYFIN_PATH_MAP` entry, or it maps outside the media roots. |
 | Nothing happens on Send to LeadStinger | The system doesn't know the `leadstinger://` scheme: open LeadStinger once (macOS) or run `leadstinger --register-links` (Linux AppImage/tarball). |

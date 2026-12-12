@@ -11,6 +11,11 @@ Every commit on `dev` that changes behaviour adds a line under **Unreleased**;
 
 ## [Unreleased]
 
+### Changed
+
+- The **Now playing** card on the library home is hidden while nothing is playing on
+  Jellyfin, instead of saying so. The Now playing scope says it in a note over the library.
+
 ## [0.12.0] - 2026-12-11
 
 ### Fixed
