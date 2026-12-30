@@ -914,6 +914,7 @@ async function dialogueSearch(query, folders) {
   status.hidden = false;
   clearTimeout(librarySearchTimer);
   const myId = ++librarySearchId;  // a browse or filter after this one wins
+  refreshClients();  // a TV app paired since the page loaded: offer Play on…
 
   const pathParams = folders.map((f) => `path=${encodeURIComponent(f)}`).join("&");
   const url = `/api/search/folder?${pathParams}&query=${encodeURIComponent(query)}`;
@@ -987,7 +988,7 @@ async function dialogueSearch(query, folders) {
           `<button type="button" class="mark-icon-btn hit-bookmark" data-action="bookmark.add" title="Save this line as a bookmark" aria-label="Bookmark the line at ${hit.start_ts}"><span class="star" aria-hidden="true">★</span></button>` +
           `<button type="button" class="mark-icon-btn make-clip-btn hit-clip" data-action="clip.create" title="Cut a clip of this line with the bar's options" aria-label="Clip the line at ${hit.start_ts}"><span class="scissors" aria-hidden="true">✂</span></button>` +
           `<button type="button" class="mark-icon-btn hit-link" data-action="item.link" title="Copy a link to this line: it opens the file here with the line selected" aria-label="Copy a link to the line at ${hit.start_ts}">${iconSvg("link")}</button>` +
-          (playOnOffered(hit.path) ? `<button type="button" class="mark-icon-btn hit-play-on" data-action="jellyfin.play play.targets" aria-haspopup="dialog" aria-expanded="false" aria-controls="play-on-pop" title="Play on ${playOnWhere(appConfig.jellyfin)} from a second before this line" aria-label="Play the line at ${hit.start_ts} on ${playOnWhere(appConfig.jellyfin, true)}">${iconSvg("play-on")}</button>` : "") +
+          (playOnFile(hit.path) ? `<button type="button" class="mark-icon-btn hit-play-on" data-ts="${hit.start_ts}" title="Play on… from a second before this line" data-action="jellyfin.play play.targets" aria-haspopup="dialog" aria-expanded="false" aria-controls="play-on-pop">${iconSvg("play-on")}</button>` : "") +
           `<button type="button" class="mark-icon-btn hit-ls" data-action="leadstinger.quip leadstinger.set" title="${HIT_LS_TITLE}" aria-label="Send the line at ${hit.start_ts} to LeadStinger">${iconSvg("leadstinger")}</button>` +
           `<span class="hit-status" data-action="job.get"></span>` +
         `</div>`;
@@ -1010,10 +1011,13 @@ async function dialogueSearch(query, folders) {
         copyLink(routeLink(itemRoute(hit.path, { sel: [hit.start, hit.end] })), e.currentTarget);
       };
       const playOn = li.querySelector(".hit-play-on");
-      if (playOn) playOn.onclick = (e) => {
-        e.stopPropagation();
-        openPlayOn(e.currentTarget, hit.path, playOnAt(hit.start), hit.text, !!appConfig.jellyfin);
-      };
+      if (playOn) {
+        showPlayOn(playOn, !!appConfig.jellyfin, playOnSetUp());
+        playOn.onclick = (e) => {
+          e.stopPropagation();
+          openPlayOn(e.currentTarget, hit.path, playOnAt(hit.start), hit.text, !!appConfig.jellyfin);
+        };
+      }
       li.querySelector(".hit-ls").onclick = (e) => { e.stopPropagation(); sendHitToLeadStinger(hit, e.currentTarget, statusEl); };
       const open = () => openItem(hit.path, hit.file, {
         searchQuery: query,
@@ -2325,7 +2329,6 @@ async function openItem(path, name, opts) {
   showItem();
   closePlayOn();
   currentJellyfin = null;  // until /api/items says whether Jellyfin knows this file
-  playOnHere = false;
   $("play-on-btn").hidden = true;
   // A dialogue-search match to auto-select in Marks once the script loads.
   pendingCueSelect = markRange || null;
@@ -2382,6 +2385,7 @@ async function openItem(path, name, opts) {
   delete $("stt-bar").dataset.path;  // an item opened anew starts with a clean status line
   $("wf-stt-group").hidden = true;
 
+  refreshClients();  // a TV app paired since the page loaded: offer Play on…
   let info;
   try {
     info = await getJSON("/api/items" + qp(path) +
@@ -2401,10 +2405,8 @@ async function openItem(path, name, opts) {
   showItemArtwork(info.jellyfin || null);
   currentJellyfin = appConfig.jellyfin && info.jellyfin && info.jellyfin.id ? info.jellyfin : null;
   // Play on… (M22, M27): a Jellyfin client that knows this file, or a play target.
-  playOnHere = !!currentJellyfin || (!!appConfig.play_targets && !info.is_youtube && playOnOffered(path));
-  $("play-on-btn").hidden = !playOnHere;
-  $("play-on-btn").title = `Play on ${playOnWhere(!!currentJellyfin)} from a second before the selection, or from the playhead`;
-  $("play-on-btn").setAttribute("aria-label", `Play on ${playOnWhere(!!currentJellyfin, true)}`);
+  currentItem.playOnFile = !info.is_youtube && playOnFile(path);
+  showPlayOn($("play-on-btn"), !!currentJellyfin, playOnHere());
 
   const player = $("player");
   player.style.aspectRatio = "";  // back to the default box until this item's dims load
@@ -3530,9 +3532,10 @@ async function doSearch(query, { focus = true } = {}) {
         `<span class="result-score" title="${SCORE_TITLE}">${m.score}%</span>` +
         hitTimeHtml(m) +
       `</span>`;
-    if (playOnHere) {  // Play on… for this match, beside its time
+    if (item.playOnFile || currentJellyfin) {  // Play on… for this match, beside its time
       li.querySelector(".result-meta").insertAdjacentHTML("beforeend",
-        `<button type="button" class="mark-icon-btn result-play-on" data-action="jellyfin.play play.targets" aria-haspopup="dialog" aria-expanded="false" aria-controls="play-on-pop" title="Play on ${playOnWhere(!!currentJellyfin)} from a second before this line" aria-label="Play the line at ${m.start_ts} on ${playOnWhere(!!currentJellyfin, true)}">${iconSvg("play-on")}</button>`);
+        `<button type="button" class="mark-icon-btn result-play-on" data-ts="${m.start_ts}" title="Play on… from a second before this line" data-action="jellyfin.play play.targets" aria-haspopup="dialog" aria-expanded="false" aria-controls="play-on-pop">${iconSvg("play-on")}</button>`);
+      showPlayOn(li.querySelector(".result-play-on"), !!currentJellyfin, playOnHere());
       li.querySelector(".result-play-on").onclick = (e) => {
         e.stopPropagation();
         openPlayOn(e.currentTarget, item.path, playOnAt(m.start), m.text, !!currentJellyfin);
@@ -6921,6 +6924,9 @@ async function jumpToNowPlaying() {
 // (POST /api/play/targets/{id}, play.send), which opens it itself (in VLC) and says
 // how that went. They come first, then the Jellyfin clients. Offered when the server
 // has an app paired with play.receive (appConfig.play_targets), also without Jellyfin.
+// An app can pair while the page is open: the list is asked for each time the menu opens,
+// and every listing of the paired apps (refreshClients: after an Allow or Revoke, on opening
+// a file, a search or this menu, on coming back to the tab) shows or hides the buttons.
 //
 // GET /api/jellyfin/sessions?all=1 (jellyfin.sessions --all) lists Jellyfin's clients, and
 // each says whether it takes remote control (can_play): the Jellyfin apps on a TV or phone
@@ -6934,18 +6940,34 @@ async function jumpToNowPlaying() {
 const PLAY_LEAD_IN = 1;  // seconds
 let currentJellyfin = null;  // what Jellyfin knows about the open file, when it does
 let playOnTarget = null;  // {btn, path, at}
-let playOnHere = false;  // Play on… is offered for the open file
 
-/** Play on… for a search hit: Jellyfin or a play target is set up and the hit is a file
- * (not a book part or a YouTube item). */
-const playOnOffered = (path) => (!!appConfig.jellyfin || !!appConfig.play_targets) &&
-  !String(path).includes("#seg=") && !String(path).startsWith("yt:");
+/** A file Play on… can play: not a book part or a YouTube item. */
+const playOnFile = (path) => !String(path).includes("#seg=") && !String(path).startsWith("yt:");
+/** Play on… is offered for search hits: Jellyfin or a play target is set up. */
+const playOnSetUp = () => !!appConfig.jellyfin || !!appConfig.play_targets;
+/** Play on… is offered for the open file: Jellyfin knows it, or a play target is set up. */
+const playOnHere = () => !!currentJellyfin ||
+  (!!appConfig.play_targets && !!currentItem && !!currentItem.playOnFile);
 /** What Play on… plays on, for titles: Jellyfin clients (`jf`), play targets, or both. */
 function playOnWhere(jf, short) {
   const tv = !!appConfig.play_targets;
   if (jf && tv) return short ? "a TV app or Jellyfin client" : "a paired TV app or a Jellyfin client";
   if (tv) return "a paired TV app";
   return short ? "a Jellyfin client" : "a Jellyfin client (a TV app, Jellyfin in a browser)";
+}
+/** Show or hide a Play on… button and name what it plays on; a line's has its time (data-ts). */
+function showPlayOn(btn, jf, offered) {
+  const ts = btn.dataset.ts;
+  btn.hidden = !offered;
+  btn.title = `Play on ${playOnWhere(jf)} from a second before ${ts ? "this line" : "the selection, or from the playhead"}`;
+  btn.setAttribute("aria-label", `Play ${ts ? `the line at ${ts} ` : ""}on ${playOnWhere(jf, true)}`);
+}
+/** An app that takes lines paired, or the last one was revoked: the buttons on the page follow. */
+function setPlayTargets(on) {
+  if (on === !!appConfig.play_targets) return;
+  appConfig.play_targets = on;
+  document.querySelectorAll(".hit-play-on").forEach((b) => showPlayOn(b, !!appConfig.jellyfin, playOnSetUp()));
+  document.querySelectorAll("#play-on-btn, .result-play-on").forEach((b) => showPlayOn(b, !!currentJellyfin, playOnHere()));
 }
 const playTargetName = (t) => `${t.name} on ${t.host}` + (t.player ? ` · ${t.player}` : "");
 /** Where Play on… starts for a line at `start` with `before` seconds of padding. */
@@ -6985,17 +7007,18 @@ async function openPlayOn(btn, path, at, what, jf) {
   setPopover(pop, btn, true);
   placePlayOn(pop, btn);
   pop.focus();
-  const tv = !!appConfig.play_targets;
   const [jfGot, tvGot] = await Promise.allSettled([
     jf ? getJSON("/api/jellyfin/sessions?all=1") : Promise.resolve({ sessions: [] }),
-    tv ? getJSON("/api/play/targets") : Promise.resolve({ targets: [] }),
+    getJSON("/api/play/targets"),
+    refreshClients(),  // says whether a TV app is paired, when none is listening
   ]);
   if (playOnTarget !== target) return;  // closed, or opened for another line meanwhile
   const failed = [];
   if (jfGot.status === "rejected") failed.push(`Couldn't ask Jellyfin: ${jfGot.reason.message}`);
   if (tvGot.status === "rejected") failed.push(`Couldn't list the TV apps: ${tvGot.reason.message}`);
   renderPlayOn(jfGot.status === "fulfilled" ? jfGot.value.sessions || [] : [],
-    tvGot.status === "fulfilled" ? tvGot.value.targets || [] : [], target, { jf, tv, failed });
+    tvGot.status === "fulfilled" ? tvGot.value.targets || [] : [], target,
+    { jf, tv: !!appConfig.play_targets, failed });
   placePlayOn(pop, btn);
 }
 
@@ -7373,7 +7396,7 @@ function scheduleJobs() {
 /** Called after a request that starts a job, so the pill doesn't wait for the next poll. */
 function nudgeJobs() { setTimeout(async () => { await refreshJobs(); scheduleJobs(); }, 400); }
 document.addEventListener("visibilitychange", () => {
-  if (!document.hidden) { refreshJobs(); scheduleJobs(); refreshNowPlaying(); refreshPairs(); }
+  if (!document.hidden) { refreshJobs(); scheduleJobs(); refreshNowPlaying(); refreshPairs(); refreshClients(); }
 });
 
 // --- Pairing: apps asking for access, and the apps let in (quipclipper.pair/1) ----------------
@@ -7441,6 +7464,8 @@ async function refreshPairs() {
   try {
     const got = (await getJSON("/api/pair")).requests || [];
     if (gen !== pairsLoad) return;  // a newer poll (or an answer) is on its way: it renders
+    // One that was waiting is gone: allowed on another device, perhaps.
+    if (pairRequests.some((r) => !got.some((g) => g.id === r.id))) refreshClients();
     pairRequests = got;
     pairFailures = 0;
   } catch (err) {
@@ -7560,6 +7585,7 @@ async function refreshClients() {
     return;
   }
   if (gen !== clientsLoad) return;
+  setPlayTargets(rows.some((c) => (c.scopes || []).includes("play.receive")));  // as /api/config
   if (clientsFailed) $("apps-status").textContent = "";  // that error is over
   clientsFailed = false;
   const list = $("apps-list");

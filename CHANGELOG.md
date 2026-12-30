@@ -72,6 +72,12 @@ Every commit on `dev` that changes behaviour adds a line under **Unreleased**;
   held seeks until a growing transcode reached them is gone: since 0.12.0 the player gets
   the whole file's playlist at once.
 
+### LineFinder (M27)
+
+- **Play on… follows the TV apps as they pair**, without reloading the page. The menu asks for
+  the listening apps each time it opens, and its buttons appear once an app that takes lines
+  is paired, from this page or another device, and go when the last one is revoked.
+
 ### Hosted LeadStinger sets (M28)
 
 - **Pads can be dragged on a phone.** In the set editor, hold a pad for a moment, then drag
