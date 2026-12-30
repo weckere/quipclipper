@@ -1379,11 +1379,17 @@ h3.set-label { margin-top: 0; }
 .sets-toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: 0.6rem; margin-bottom: 0.8rem; }
 .sets-entries .entry + .entry { border-top: 1px solid var(--line); border-radius: 0; }
 .set-entry { flex-wrap: wrap; }
+/* A basis, so that on a phone the actions go under the name instead of squeezing it to nothing. */
+.set-entry .entry-main { flex: 1 1 14rem; }
 .set-entry .label { display: flex; flex-direction: column; gap: 0.1rem; }
 .set-entry-meta { font-size: 0.85rem; }
 .set-swatch { width: 0.9rem; height: 0.9rem; border-radius: 3px; flex: none; background: var(--accent); }
 .set-entry-actions { display: inline-flex; flex-wrap: wrap; gap: 0.2rem 0.6rem; padding: 0 0.8rem; }
 .set-entry-actions a.link-btn { display: inline-flex; align-items: center; text-decoration: none; }
+@media (max-width: 600px) {
+  .set-entry { row-gap: 0; }
+  .set-entry-actions { padding-bottom: 0.6rem; }
+}
 .danger-link { color: var(--danger); }
 
 .set-editor {

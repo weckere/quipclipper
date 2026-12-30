@@ -88,6 +88,8 @@ Every commit on `dev` that changes behaviour adds a line under **Unreleased**;
   longer skip a level, an empty set's board isn't announced as a grid without rows, a pad's
   name says its flags (loop, muted, trimmed…) right after its title, as it shows them, and
   the trim handles have values before the clip is decoded.
+- **The sets list is readable on a phone.** On a narrow screen a set's name and details were
+  squeezed to one letter per line by the row's actions; the actions now go under the name.
 
 ## [0.12.0] - 2026-12-11
 
