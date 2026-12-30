@@ -678,6 +678,18 @@ in
       '';
     };
 
+    hlsCacheMegabytes = lib.mkOption {
+      type = lib.types.ints.unsigned;
+      default = 10240;
+      description = ''
+        What the converted video the player streams (HLS segments, under the state
+        directory) may take on disk (`QC_HLS_CACHE_MB`), in MiB. Over it, the least
+        recently played segments are removed, and cut again if they are played again;
+        the last five minutes of what is playing always stay, so the total can pass the
+        cap by that much. 0 keeps only those.
+      '';
+    };
+
     user = lib.mkOption {
       type = lib.types.str;
       default = "quipclipper-web";
@@ -872,6 +884,7 @@ in
         QC_CLIPS_URL_PREFIX = "/clips";
       } // {
         QC_SETS_MAX_MB = toString cfg.sets.maxUploadMegabytes;
+        QC_HLS_CACHE_MB = toString cfg.hlsCacheMegabytes;
       } // lib.optionalAttrs cfg.hardwareAcceleration.enable {
         QC_VAAPI_DEVICE = cfg.hardwareAcceleration.device;
         LIBVA_DRIVER_NAME = cfg.hardwareAcceleration.driverName;

@@ -1002,7 +1002,7 @@ so a line 43 minutes in waited for 43 minutes of film to be transcoded (71 s for
 Mandalorian S02E01's line at 43:34, measured 2026-11-27). Now the playlist is a VOD playlist
 of the whole file, known at once, and each fMP4 segment is cut by its own ffmpeg when the
 player asks for it (`web/backend/quipclipper_web/hls_segments.py`), with the next two cut
-ahead and every cut kept on disk under the state dir:
+ahead and the cuts kept on disk under the state dir, within a cap (below):
 
 - *The grid* is 10 s segments laid through the line's keyframe (the start links' grid,
   D-137). With the video copied, segment `j` holds `[cut_j, cut_j+1)`, `cut` being the
@@ -1032,6 +1032,19 @@ H.264); a seek elsewhere takes the same. hls.js puts the element's clock one B-f
 *Alternatives considered:* keeping one encoder but starting it at the line and restarting
 it on a far seek (the audio stays continuous, but the playlist must then match the encoder's
 keyframe cuts or the frontend keep an offset), and MPEG-TS segments (no HEVC on iOS).
+
+*Bounded on disk* (D-166, `web/backend/quipclipper_web/hls_cache.py`). A copied 4K film is tens of
+GB of segments, so they are held to `QC_HLS_CACHE_MB` (10 GiB): after every cut, and every
+10 minutes, the least recently used segments over the cap are removed, across all streams,
+and so is all the media of a stream unused for 2 hours. Asking for a segment marks it and
+the next two as used, and nothing used or written in the last 5 minutes is removed, so the
+total can pass the cap by what is playing. The mark is made before the file is looked for,
+under the lock the removal takes, so a request finds its segment or cuts it again. The
+stream's small `plan.json` stays for a week, so a player paused for hours resumes instead of
+getting a 404. *Alternatives considered:* only pruning idle streams on a timer (one long
+film still fills the disk), removing whole streams by size (the one playing is usually the
+big one), and keeping only a window behind the playhead (a seek back would always cut again,
+with the disk empty).
 
 **Hosted LeadStinger sets are LeadStinger's own set files, unpacked** (D-155, D-156,
 `web/backend/quipclipper_web/sets.py`). Until M28 the link to LeadStinger went one way:

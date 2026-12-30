@@ -141,6 +141,9 @@ class Settings:
     # Hosted LeadStinger sets (M28): the largest set file or media file one request may
     # send, in bytes (QC_SETS_MAX_MB, default 2048; 0 turns uploads off).
     sets_max_bytes: int = 2048 << 20
+    # What the player's HLS segments may take on disk, in bytes (QC_HLS_CACHE_MB, default
+    # 10240; quipclipper_web.hls_cache). 0 keeps only what is playing.
+    hls_cache_bytes: int = 10240 << 20
     # Pairing (quipclipper.pair/1): apps such as LeadStinger ask for access and a person
     # approves them; QC_PAIRING=0 turns every /api/pair* route into 404.
     pairing: bool = True
@@ -249,6 +252,7 @@ class Settings:
             whisper=WhisperConfig.from_env(e),
             transcribe_upload=UploadLimits.from_env(e),
             sets_max_bytes=int(float(e.get("QC_SETS_MAX_MB", "2048") or 0) * 1048576),
+            hls_cache_bytes=int(float(e.get("QC_HLS_CACHE_MB", "10240") or 0) * 1048576),
             pairing=_switch(e.get("QC_PAIRING"), default=True),
             server_name=e.get("QC_SERVER_NAME", "").strip(),
             advertise=_switch(e.get("QC_ADVERTISE"), default=False),

@@ -96,7 +96,7 @@ from quipclipper_web import (
 )
 from quipclipper_web import caller as caller_mod
 from quipclipper_web import folder_cache
-from quipclipper_web import hls_segments, media_links, play_targets, start_links
+from quipclipper_web import hls_cache, hls_segments, media_links, play_targets, start_links
 from quipclipper_web import index_changes as index_changes_mod
 from quipclipper_web import line_index as line_index_mod
 from quipclipper_web import stt_requests as stt_requests_mod
@@ -936,12 +936,14 @@ def create_app(settings: Settings | None = None,
             filler.start()
         threading.Thread(target=_warm_library_listing, name="qc-listing-warm",
                          daemon=True).start()
+        hls_sweeps = asyncio.create_task(_hls_cache.run())  # the player's segments, bounded
         # Uploads a crash or a kill left behind: nothing uploaded outlives its job.
         shutil.rmtree(upload_dir, ignore_errors=True)
         _app.state.stt_resume = threading.Thread(target=_stt_resume, name="qc-stt-resume",
                                                  daemon=True)
         _app.state.stt_resume.start()  # what the last run was asked for and didn't finish
         yield
+        hls_sweeps.cancel()
         restore_signals()
         lines.close()  # stops the fill-in run too: it ends after the entry it is on
         if filler is not None:
@@ -4068,6 +4070,9 @@ def create_app(settings: Settings | None = None,
     _hls_cutting: dict[tuple[str, int], asyncio.Future] = {}   # (token, j) being cut
     _hls_slots = asyncio.Semaphore(hls_segments.MAX_PROCS)
     _hls_tasks: set[asyncio.Task] = set()            # prefetches, kept from the GC
+    # Bounds what the segments take on disk (QC_HLS_CACHE_MB); app.state for the tests.
+    _hls_cache = app.state.hls_cache = hls_cache.HlsCache(
+        _hls_root, settings.hls_cache_bytes, forget=lambda t: _hls_plans.pop(t, None))
 
     def _hls_token(
         p: Path, venc: int = 0, audio: int | None = None, chan: str | None = None,
@@ -4085,21 +4090,11 @@ def create_app(settings: Settings | None = None,
         key = f"{p}:{mtime}:{venc}:{audio}:{chan}:{start:.3f}"
         return hashlib.sha256(key.encode()).hexdigest()[:16]
 
-    def _touch_hls(d: Path) -> None:
-        """Bump a token dir's mtime on each playlist/segment access, so _prune_hls
-        leaves a stream someone is watching alone (C4)."""
-        with contextlib.suppress(OSError):
-            os.utime(d, None)
-
-    def _prune_hls(max_age: float = 2 * 3600) -> None:
-        if not _hls_root.is_dir():
-            return
-        now = time.time()
-        for d in _hls_root.iterdir():
-            with contextlib.suppress(OSError):
-                if d.is_dir() and now - d.stat().st_mtime > max_age:
-                    shutil.rmtree(d, ignore_errors=True)
-                    _hls_plans.pop(d.name, None)
+    def _hls_use(token: str, plan: hls_segments.Plan, j: int) -> None:
+        """Keep segment ``j`` and the ones the player asks for next from being removed.
+        Before looking for their files (hls_cache)."""
+        last = len(plan.bounds()) - 2
+        _hls_cache.use(token, range(j, min(j + hls_segments.PREFETCH, last) + 1))
 
     def _hls_plan(token: str) -> hls_segments.Plan | None:
         """A token's stream: in memory, else from its dir (made before a restart)."""
@@ -4162,12 +4157,11 @@ def create_app(settings: Settings | None = None,
             raise HTTPException(status_code=502, detail=f"Can't stream this file: {exc}")
         token = _hls_token(p, venc, audio, chan, plan.start)
         d = _hls_root / token
+        _hls_cache.use(token)
         if _hls_plan(token) != plan:
-            await asyncio.to_thread(_prune_hls)
             d.mkdir(parents=True, exist_ok=True)
             (d / "plan.json").write_text(plan.to_json(), encoding="utf-8")
             _hls_plans[token] = plan
-        _touch_hls(d)
         return Response(
             content=hls_segments.playlist(plan, f"/api/media/hls/{token}/"),
             media_type="application/vnd.apple.mpegurl",
@@ -4240,6 +4234,7 @@ def create_app(settings: Settings | None = None,
             raise hls_segments.SegmentError(
                 f"ffmpeg exited {proc.returncode}." + (f" {lines[-1][:300]}" if lines else ""))
         await asyncio.to_thread(_hls_split, d, raw, seg)
+        await asyncio.to_thread(_hls_cache.sweep)
 
     def _hls_split(d: Path, raw: Path, seg: Path) -> None:
         """ffmpeg's whole fMP4 → init.mp4 (kept once) and the segment's fragments."""
@@ -4284,12 +4279,13 @@ def create_app(settings: Settings | None = None,
             j = hls_segments.segment_index(plan, name)
             if j is None:
                 raise HTTPException(status_code=404, detail="Not found")
+        _hls_use(token, plan, j)
         try:
             seg = await _hls_cut(token, plan, j)
         except hls_segments.SegmentError as exc:
             raise HTTPException(status_code=502, detail=f"Couldn't cut this segment: {exc}")
         d = _hls_root / token
-        _touch_hls(d)  # mark the stream active so _prune_hls leaves it alone (C4)
+        _hls_use(token, plan, j)  # again: a slow cut may have outlasted the first mark
         if name != hls_segments.INIT:
             _hls_prefetch(token, plan, j)
         return FileResponse(d / name if name == hls_segments.INIT else seg,

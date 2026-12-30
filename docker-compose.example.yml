@@ -69,6 +69,9 @@ services:
       # How often (seconds) to look for subtitles changed since indexing: file dates
       # only, never a re-index (the library page offers a button). 0 = off.
       # QC_INDEX_CHECK_INTERVAL: "3600"
+      # The most disk (MiB, in the state volume) the converted video the player
+      # streams may take; the least recently played goes first.
+      # QC_HLS_CACHE_MB: "10240"
     volumes:
       # Your media, mounted READ-ONLY. Left = host path, right = the in-container
       # path referenced by QC_MEDIA_ROOTS above.

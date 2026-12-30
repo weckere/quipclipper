@@ -75,6 +75,12 @@ Every commit on `dev` that changes behaviour adds a line under **Unreleased**;
   player library (hls.js) had loaded, a click lost to the time of the link that opened the
   file, or to nothing at all when another file was open before, and was dropped when the
   library couldn't be loaded. The last line clicked is now where the file starts.
+- **The converted video the player streams no longer fills the disk.** Its HLS segments were
+  kept until 2 hours after the last one was played *and* another file was opened, so a whole
+  4K film could leave tens of GB. They are now held to `QC_HLS_CACHE_MB` (default 10240 MiB;
+  NixOS `hlsCacheMegabytes`), the least recently played going first and never what is
+  playing, and an idle stream's are removed on a timer. A removed segment is cut again when
+  it is played again, also by a player that was paused for hours.
 
 ### LineFinder (M27)
 
