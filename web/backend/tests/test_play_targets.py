@@ -182,6 +182,67 @@ def test_registry_rate_limits_each_sender():
     asyncio.run(run())
 
 
+def test_registry_a_poll_whose_client_went_away_takes_nothing():
+    reg = play_targets.PlayTargets(Clock(), deliver_wait=0)
+
+    async def run():
+        gone = asyncio.get_running_loop().create_future()
+        poll = asyncio.create_task(reg.receive(TV, "VLC", 25, gone))
+        await asyncio.sleep(0)
+        assert [t["listening"] for t in reg.targets(_alive)] == [True]
+        gone.set_result(None)
+        assert await poll is None
+        # still listed (the grace), but no poll is open
+        assert [t["listening"] for t in reg.targets(_alive)] == [False]
+        with pytest.raises(play_targets.PlayError) as exc:
+            await reg.send("tv1", PLAY, "phone", _alive)
+        assert exc.value.status == 409
+
+    asyncio.run(run())
+
+
+def test_registry_a_send_that_woke_a_dead_poll_waits_for_the_next_one():
+    reg = play_targets.PlayTargets(Clock())
+
+    async def run():
+        gone = asyncio.get_running_loop().create_future()
+        dead = asyncio.create_task(reg.receive(TV, "VLC", 25, gone))
+        await asyncio.sleep(0)
+        send = asyncio.create_task(reg.send("tv1", PLAY, "phone", _alive))
+        await asyncio.sleep(0)            # the send woke the poll, which hasn't run yet
+        gone.set_result(None)
+        assert await dead is None
+        assert not send.done()
+        got = await reg.receive(TV, "VLC", 25)     # the app is back in time
+        assert got["path"] == PLAY["path"]
+        reg.report("tv1", got["id"], True, "")
+        return await send
+
+    out = asyncio.run(run())
+    assert out["delivered"] is True and out["target"]["listening"] is True
+
+
+def test_registry_a_cancelled_poll_leaves_the_request_for_the_next_one():
+    reg = play_targets.PlayTargets(Clock())
+
+    async def run():
+        poll = asyncio.create_task(reg.receive(TV, "VLC", 25))
+        await asyncio.sleep(0)
+        send = asyncio.create_task(reg.send("tv1", PLAY, "phone", _alive))
+        await asyncio.sleep(0)
+        poll.cancel()                     # woken, but cancelled before it collects
+        with pytest.raises(asyncio.CancelledError):
+            await poll
+        assert not send.done()
+        assert [t["listening"] for t in reg.targets(_alive)] == [False]
+        got = await reg.receive(TV, "VLC", 0)
+        assert got["path"] == PLAY["path"]
+        reg.report("tv1", got["id"], True, "")
+        assert (await send)["delivered"] is True
+
+    asyncio.run(run())
+
+
 # --- the routes --------------------------------------------------------------------------------
 
 
@@ -247,7 +308,7 @@ def test_a_poll_lists_the_app_as_a_target(env):
     _register(c, tv)
     assert c.get("/api/play/targets").json() == {"targets": [
         {"id": tv_id, "name": "LineFinder", "host": "Living room", "player": "VLC",
-         "listening": True}]}
+         "listening": False}]}     # that poll has ended; the app stays listed
     env["clock"].t += play_targets.LISTEN_GRACE
     assert c.get("/api/play/targets").json() == {"targets": []}
 
@@ -329,6 +390,52 @@ def test_not_listening_is_409_and_nothing_is_delivered_late(env):
     r = c.post(f"/api/play/targets/{tv_id}", json={"path": str(env["film"])}, headers=CSRF)
     assert r.status_code == 409 and r.json()["detail"] == "LineFinder on tv isn't listening."
     _register(c, tv)   # the dropped request isn't handed out
+
+
+def _asgi_poll(app, token: str, hung_up: asyncio.Event, sent: list):
+    """GET /api/play/receive as a server runs it: once the client has hung up, ``receive``
+    says so and what the app sends goes nowhere (uvicorn drops it without an error)."""
+    asked = False
+
+    async def receive():
+        nonlocal asked
+        if not asked:
+            asked = True
+            return {"type": "http.request", "body": b"", "more_body": False}
+        await hung_up.wait()
+        return {"type": "http.disconnect"}
+
+    async def send(message):
+        if not hung_up.is_set():
+            sent.append(message)
+
+    return app({"type": "http", "asgi": {"version": "3.0", "spec_version": "2.3"},
+                "http_version": "1.1", "method": "GET", "scheme": "http", "root_path": "",
+                "path": "/api/play/receive", "raw_path": b"/api/play/receive",
+                "query_string": b"wait=25&player=VLC",
+                "headers": [(b"host", b"testserver"), (b"x-api-key", token.encode())],
+                "client": ("127.0.0.1", 50000), "server": ("testserver", 80)}, receive, send)
+
+
+def test_a_send_after_the_poll_hung_up_is_409_not_delivered(env):
+    c, reg = env["c"], env["app"].state.play_targets
+    reg.deliver_wait = 0
+    tv, tv_id = _pair(c, ["play.receive"])
+
+    async def run():
+        hung_up, sent = asyncio.Event(), []
+        poll = asyncio.create_task(_asgi_poll(env["app"], tv, hung_up, sent))
+        while not any(t["listening"] for t in reg.targets(_alive)):
+            assert not poll.done()
+            await asyncio.sleep(0)        # until the poll waits
+        hung_up.set()
+        await poll                        # it ends at once, not after its 25 s
+        assert sent == []
+
+    asyncio.run(run())
+    assert [t["listening"] for t in c.get("/api/play/targets").json()["targets"]] == [False]
+    r = c.post(f"/api/play/targets/{tv_id}", json={"path": str(env["film"])}, headers=CSRF)
+    assert r.status_code == 409 and r.json()["detail"] == "LineFinder on tv isn't listening."
 
 
 def test_unknown_target_is_404(env):

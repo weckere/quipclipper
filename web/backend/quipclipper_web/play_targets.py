@@ -3,11 +3,13 @@ that opens them in VLC.
 
 A target is a paired client with the ``play.receive`` scope (or full access). It long-polls
 ``GET /api/play/receive``; the poll is its registration, so it is listed while a poll is
-open and for :data:`LISTEN_GRACE` seconds after one ends. A sender (``play.send``, a
-full-access token, the web UI or the CLI) lists the targets and sends one a line: the
-request waits here until the target's poll collects it, at most :data:`DELIVER_WAIT`
-seconds, and is then dropped, never delivered late. The target reports what it did
-(``POST /api/play/receive/{id}``) and the sender is told, if within :data:`RESULT_WAIT`.
+open and for :data:`LISTEN_GRACE` seconds after one ends; ``listening`` says whether one is
+open right now. A sender (``play.send``, a full-access token, the web UI or the CLI) lists
+the targets and sends one a line: the request waits here until the target's poll collects
+it, at most :data:`DELIVER_WAIT` seconds, and is then dropped, never delivered late. A poll
+whose client has hung up collects nothing (the route watches for that: a write to it
+wouldn't fail). The target reports what it did (``POST /api/play/receive/{id}``) and the
+sender is told, if within :data:`RESULT_WAIT`.
 
 A target learns only ``{id, path, at, subtitles, track, from}``: no link and no token. It
 fetches its own signed link with its own ``media.link`` scope, so a sender can never make
@@ -78,9 +80,14 @@ class _Target:
     pending: _Request | None = None
     sent: dict[str, _Request] = field(default_factory=dict)   # delivered, awaiting a result
 
+    @property
+    def listening(self) -> bool:
+        """A poll is open right now, so a send would be collected at once."""
+        return self.waiter is not None and not self.waiter.done()
+
     def public(self) -> dict:
         return {"id": self.id, "name": self.name, "host": self.host, "player": self.player,
-                "listening": True}
+                "listening": self.listening}
 
 
 class PlayTargets:
@@ -96,12 +103,12 @@ class PlayTargets:
         self._loop: asyncio.AbstractEventLoop | None = None
         self._lock = threading.Lock()   # forget() comes from a worker thread
 
-    def _listening(self, t: _Target, now: float) -> bool:
+    def _listed(self, t: _Target, now: float) -> bool:
         return t.waiter is not None or now - t.last_seen < LISTEN_GRACE
 
     def _tidy(self, now: float) -> None:
         for tid, t in list(self._targets.items()):
-            if not self._listening(t, now):
+            if not self._listed(t, now):
                 self._drop(t, "isn't listening")
                 del self._targets[tid]
 
@@ -118,11 +125,13 @@ class PlayTargets:
 
     # --- the target's side -------------------------------------------------------------
 
-    async def receive(self, client: dict, player: str, wait: float) -> dict | None:
+    async def receive(self, client: dict, player: str, wait: float,
+                      gone: asyncio.Future | None = None) -> dict | None:
         """The target's poll: registers ``client`` as a target and answers the request
         waiting for it, now or within ``wait`` seconds; None when none came. A newer poll
-        from the same client ends this one (with None). Raises :class:`Revoked` when the
-        client is revoked meanwhile."""
+        from the same client ends this one (with None). ``gone`` is done once the poll's
+        connection has closed: the poll then ends and leaves a queued request for the
+        client's next poll. Raises :class:`Revoked` when the client is revoked meanwhile."""
         self._loop = asyncio.get_running_loop()
         wait = max(0.0, min(float(wait), WAIT_MAX))
         now = self.clock()
@@ -141,9 +150,10 @@ class PlayTargets:
                 return got
             waiter = t.waiter = self._loop.create_future()
         try:
-            await asyncio.wait_for(asyncio.shield(waiter), wait)
-        except asyncio.TimeoutError:
-            pass
+            await asyncio.wait({waiter} if gone is None else {waiter, gone}, timeout=wait,
+                               return_when=asyncio.FIRST_COMPLETED)
+            if waiter.done():
+                waiter.result()   # raises Revoked
         finally:
             with self._lock:
                 if t.waiter is waiter:
@@ -152,6 +162,8 @@ class PlayTargets:
         with self._lock:
             # A newer poll of this client is open: the request is that one's to take.
             if self._targets.get(t.id) is not t or t.waiter is not None:
+                return None
+            if gone is not None and gone.done():   # nobody is there to read the answer
                 return None
             return self._take(t, self.clock())
 
@@ -247,7 +259,7 @@ class PlayTargets:
             t.pending = r
             if t.waiter is not None and not t.waiter.done():
                 t.waiter.set_result(None)   # wake the open poll: it takes the request
-            label = t.public()
+            label = {**t.public(), "listening": True}   # what a delivered send answers
         try:
             await asyncio.wait_for(asyncio.shield(r.delivered), self.deliver_wait)
         except asyncio.TimeoutError:

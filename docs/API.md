@@ -1041,7 +1041,7 @@ Design and security: [DESIGN_NOTES.md §18](DESIGN_NOTES.md#18-the-web-app-one-e
 |---|---|---|---|
 | GET | `/api/play/receive?wait=25&player=VLC` | the target: `play.receive` or a full token | Long poll. Calling it lists the app as a target. `{"request": {...}}` as soon as a line is sent to it, or `{"request": null}` after `wait` seconds. |
 | POST | `/api/play/receive/{id}` | the target | What it did with request `id`: `{"ok": bool, "detail": "…"}` → `{"reported": true}`. |
-| GET | `/api/play/targets` | a sender: `play.send`, a full token, `QC_API_TOKEN`, the web UI | `{"targets": [{"id", "name", "host", "player", "listening": true}]}`. CLI `play.targets`. |
+| GET | `/api/play/targets` | a sender: `play.send`, a full token, `QC_API_TOKEN`, the web UI | `{"targets": [{"id", "name", "host", "player", "listening"}]}`: `listening` is `true` while a poll of that app is open. CLI `play.targets`. |
 | POST | `/api/play/targets/{id}` | a sender | Play a file on target `id`: `{path, at?, subtitles?, track?}` → `{"target", "delivered": true, "result"}`. CLI `play.send`. |
 
 **The target's side.** `GET /api/play/receive` with the app's own token (`X-API-Key` or
@@ -1052,7 +1052,7 @@ Design and security: [DESIGN_NOTES.md §18](DESIGN_NOTES.md#18-the-web-app-one-e
   (`422` otherwise), e.g. `VLC`; optional.
 - The app is listed as a target while a poll is open and for 45 s after one ends: poll again
   as soon as one returns. A newer poll from the same app ends an older one with
-  `{"request": null}`.
+  `{"request": null}`. A poll whose connection closes ends at once and collects nothing.
 - A request: `{"id", "path", "at", "subtitles", "track", "from"}`. `path` is the file's
   path on the server, under the media roots; `at` seconds into the file; `subtitles` a
   lower-case language code or `null`; `track` the embedded subtitle track (`s:N`) the line
@@ -1067,9 +1067,12 @@ Design and security: [DESIGN_NOTES.md §18](DESIGN_NOTES.md#18-the-web-app-one-e
 - `403` for a token that can't receive (`play.send` only, the web UI, `QC_API_TOKEN`).
   `401` when the app is revoked, also ending a poll that is waiting.
 
-**The sender's side.** `POST /api/play/targets/{id}` takes `POST /api/jellyfin/play`'s
-fields less `session`: `path` (a file under the media roots), `at` (seconds, `≥ 0`, default
-`0`), `subtitles` (2 to 8 letters or `-`, sent lower-case), `track` (`≥ 0`). The path is
+**The sender's side.** In the list, `listening` says whether a poll of that app is open right
+now. It is `false` in the moment between two polls and for the 45 s an app stays listed after
+its last one, so a sender may still try such a target: the send waits for its next poll.
+
+`POST /api/play/targets/{id}` takes `POST /api/jellyfin/play`'s fields less `session`:
+`path` (a file under the media roots), `at` (seconds, `≥ 0`, default `0`), `subtitles` (2 to 8 letters or `-`, sent lower-case), `track` (`≥ 0`). The path is
 checked before anything is queued: `403` outside the media roots, `404` not a file, `400`
 for a YouTube item or audiobook chapter, `422` a bad field. Then:
 
@@ -1079,8 +1082,11 @@ for a YouTube item or audiobook chapter, `422` a bad field. Then:
   A newer send to the same target replaces a request still waiting: the older send gets
   `409` "A newer play request replaced this one on `<name>`".
 - Collected: `200` `{"target": {id, name, host, player, listening}, "delivered": true,
-  "result": {"ok": bool, "detail": "…"}}` once the target reports, or `"result": null` when
-  it hasn't within 10 s of collecting it.
+  "result": {"ok": bool, "detail": "…"}}` once the target reports (`listening` is always
+  `true` here), or `"result": null` when it hasn't within 10 s of collecting it. A poll
+  whose connection had closed collects nothing. A device that vanished without closing it
+  (power cut, network gone) can't be told from a live one until the connection times out,
+  so `"result": null` doesn't prove that the target got the request.
 - `429` after 20 sends in a minute from one sender (an app, or the web UI).
 
 ```json

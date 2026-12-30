@@ -1254,6 +1254,11 @@ def create_app(settings: Settings | None = None,
                                 "be a play target (pair it with the play.receive scope).")
         return client
 
+    async def _hung_up(request: Request) -> None:
+        """Returns once the client has closed the connection."""
+        while (await request.receive())["type"] != "http.disconnect":
+            pass
+
     @app.get("/api/play/receive")
     async def play_receive(
         request: Request,
@@ -1269,10 +1274,15 @@ def create_app(settings: Settings | None = None,
                 pairing.check_label(player, "player", 1, play_targets.PLAYER_MAX)
             except ValueError as exc:
                 raise HTTPException(status_code=422, detail=str(exc))
+        # A client that hangs up doesn't cancel this handler, and writing to it raises
+        # nothing: only the ASGI receive channel says so.
+        gone = asyncio.create_task(_hung_up(request))
         try:
-            got = await play.receive(client, player, wait)
+            got = await play.receive(client, player, wait, gone)
         except play_targets.Revoked:
             return JSONResponse(_CLIENT_REVOKED, status_code=401)
+        finally:
+            gone.cancel()
         return {"request": got}
 
     @app.post("/api/play/receive/{request_id}")

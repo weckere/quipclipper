@@ -901,7 +901,14 @@ through the server, and the TV opens it itself. The security design came first:
   never delivered late: a line that plays a minute after the phone gave up would be a
   surprise. A poll waits at most 25 s, well under the proxy's read timeout. 20 sends a minute
   per sender. A target is listed while a poll is open and 45 s after one ends, so a TV that
-  went to sleep drops off the list on its own.
+  went to sleep drops off the list on its own; `listening` in the list says whether a poll is
+  open right now.
+- *Delivered means a live connection took it.* A client that closes its connection (an app
+  that was force-stopped) neither cancels the poll's handler nor makes the write fail:
+  uvicorn drops the answer in silence. So the route watches the ASGI receive channel, and a
+  poll whose client hung up ends at once and leaves the request for the app's next poll,
+  within the send's 10 s. A device that loses power or its network closes nothing; there only
+  the target's own report proves that the line arrived.
 - *Revoked or re-paired.* Presence is in memory only; nothing is written beyond the client
   record pairing already keeps. Revoking the app ends its open poll (`401`) and removes it
   from the list at once; the listing and every send also check that the client is still

@@ -24,6 +24,16 @@ Every commit on `dev` that changes behaviour adds a line under **Unreleased**;
 
 - The **Now playing** card on the library home is hidden while nothing is playing on
   Jellyfin, instead of saying so. The Now playing scope says it in a note over the library.
+- `listening` in `GET /api/play/targets` (`play.targets`) says whether a poll of that app is
+  open right now. It was always `true`, also for the 45 s an app stays listed after its last
+  poll.
+
+### Fixed
+
+- **A line sent to a TV app that was just closed no longer counts as delivered.** The poll of
+  an app whose connection had closed could still collect it, and the sender was told
+  `delivered: true`. Such a poll now ends at once; the line waits up to 10 s for the app to
+  come back, else the send is refused with `409`.
 
 ## [0.12.0] - 2026-12-11
 
