@@ -3461,8 +3461,19 @@ function followSttJob(jobId, path) {
     } catch (err) {
       if (!mine()) return;
       if (err.status === 404) {
-        // Jobs live in the server's memory: a restart ends them. Each finished chunk of the
-        // file is saved as it's done (stt.run), so a run of the same kind carries on.
+        // Jobs live in the server's memory, so a restart ends them; a transcription is
+        // queued again as a new job, which the file's transcript names.
+        let t = null;
+        try { t = await getJSON(`/api/items/transcript${qp(path)}`); } catch {}
+        if (!mine()) return;
+        if (t && t.job && t.job !== jobId) {
+          announce("The server restarted; the transcription carries on.");
+          sttJobs.set(path, t.job);
+          followSttJob(t.job, path);
+          return;
+        }
+        // None (it had finished, or can't run any more). Each finished chunk was saved as it
+        // was done (stt.run), so a run of the same kind carries on.
         const again = $("stt-bar").dataset.hasSubs === "1" ? "Fill gaps" : "Transcribe file";
         ended("The transcription stopped: the server no longer has it, most likely because it "
           + `restarted. What it had transcribed is kept; ${again} carries on from there.`,

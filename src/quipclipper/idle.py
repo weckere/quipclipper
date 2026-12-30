@@ -22,6 +22,7 @@ from __future__ import annotations
 import ctypes
 import os
 import platform
+import signal
 import sys
 
 # ioprio_set(2): who = IOPRIO_WHO_PROCESS, class IOPRIO_CLASS_IDLE in the top bits.
@@ -67,6 +68,21 @@ def lower_priority() -> list[str]:
     if _ioprio_idle():
         done.append("io_idle")
     return done
+
+
+class Terminated(RuntimeError):
+    """The command was told to stop (SIGTERM) by something other than us. A service manager
+    stopping the server signals its children too, often before the server has noticed: this
+    is that, not a fault of the file being read."""
+
+    def __init__(self, name: str) -> None:
+        super().__init__(f"{name} was told to stop (SIGTERM)")
+
+
+def terminated(tool: str, returncode: int | None) -> bool:
+    """Whether ``tool`` ended on a SIGTERM: ffmpeg catches it and exits 255."""
+    return (returncode in (-signal.SIGTERM, 128 + signal.SIGTERM)
+            or (returncode == 255 and os.path.basename(tool) == "ffmpeg"))
 
 
 def wrap(argv: list[str]) -> list[str]:

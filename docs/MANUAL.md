@@ -354,9 +354,11 @@ Opening a file opens its workspace.
   percent and, once it has run a little while, an estimate of the time left; one waiting
   behind another transcription says so instead. Open the file in another tab, or reload
   the page, and the row finds the running job on the server and follows it. If the server
-  can't be reached, the row says so and keeps asking; if the server restarted (which
-  stops a transcription), it says that, frees the buttons, and what was transcribed stays:
-  the same button carries on from there. **Fill gaps** transcribes
+  can't be reached, the row says so and keeps asking. If the server restarted, the
+  transcription carries on from what it had done, as a new job marked "carried on after a
+  restart" in the Jobs list, and the row follows it. If it can't (the model is gone, say),
+  the row says it stopped and frees the buttons; what was transcribed stays, and the same
+  button carries on from there. **Fill gaps** transcribes
   every stretch between subtitle lines (a song the subtitles skip); on a file with no
   subtitles it's **Transcribe file**. **Transcribe selection** on the waveform transcribes
   the stretch you selected, again if it was done before, for a second go with **Model**

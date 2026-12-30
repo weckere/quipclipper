@@ -426,6 +426,33 @@ on other threads keep normal priority. The subtitle cache is its resume state: a
 skips files indexed and current or marked as having none. A full run on a home library is
 about two days.
 
+**A transcription outlives a restart (2026-12-29).** Jobs are in memory, and a whole-file
+run takes hours, so every restart used to lose one. `stt_requests.RequestStore` writes each
+item and folder request to the state dir before its job is queued and takes it out when the
+job ends; a thread started with the server submits what is left through the endpoints' own
+code, so the checks, the one-at-a-time pool, the idle priority and the test for an identical
+job all apply. It is still only on request: nothing runs that a person didn't ask for.
+What needed care:
+
+- *Which endings count.* Done, failed, cancelled and dismissed take the record out, a cancel
+  at once rather than when the job notices. A shutdown leaves it. A service manager may
+  signal the whole service at once (systemd's default), so whisper dies of SIGTERM, and its
+  job ends, before the server's own shutdown begins. The engine therefore raises
+  `Terminated` for a child that ended on SIGTERM, and that keeps the record. SIGKILL (the
+  kernel out of memory) is a plain failure.
+- *A redo.* It ignores what the store has, so replaying it would start over, and Transcribe
+  selection always is one. Its record notes what it has heard again, chunk by chunk, and
+  the next run leaves that out while the store still has it.
+- *Never a crash loop.* The record counts starts that ended in neither a shutdown nor a
+  finished chunk; after three in a row the request is dropped.
+- *Waiting.* Transcription switched off or missing its model, or an unmounted media root,
+  may be a fault someone is about to fix, so those requests are kept, not dropped.
+
+*Alternatives considered:* saving the whole job list, which would need every kind of job to
+be resumable; dropping redos, which loses the commonest request; `KillMode=mixed` in the
+NixOS module instead of `Terminated`, which only covers that install and makes a stop wait
+for running clips.
+
 **Other apps say when subtitles change (D-044, 2026-10-23).** `POST /api/index/file`
 takes a media or subtitle path, or a Sonarr/Radarr webhook body, mapped through
 `QC_PATH_MAP`. Files are queued once each and drained by one job in the library index's

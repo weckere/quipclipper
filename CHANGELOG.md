@@ -11,6 +11,15 @@ Every commit on `dev` that changes behaviour adds a line under **Unreleased**;
 
 ## [Unreleased]
 
+### Machine transcription (M21)
+
+- **A transcription carries on after a server restart.** The transcriptions running or
+  waiting when the server stops (of a file, a selection or a folder) are queued again when it
+  starts, and go on from the chunks already done; a selection being transcribed again doesn't
+  start over either. The new job says "carried on after a restart" in the Jobs list
+  (`job.list`), and an open file's Machine transcript row follows it. One you cancelled stays
+  cancelled. Requests that can't run any more are dropped with a line in the server's log.
+
 ### Changed
 
 - The **Now playing** card on the library home is hidden while nothing is playing on

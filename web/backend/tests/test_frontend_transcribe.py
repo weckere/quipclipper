@@ -227,7 +227,11 @@ function announce(m) { announced.push(m); }
 const delays = [];
 function setTimeout(fn, ms) { timers.push(fn); delays.push(ms); return timers.length; }
 function clearTimeout() {}
-async function getJSON() { if (jobAnswer instanceof Error) throw jobAnswer; return jobAnswer; }
+async function getJSON(url) {
+  if (typeof jobAnswer === "function") return jobAnswer(url);
+  if (jobAnswer instanceof Error) throw jobAnswer;
+  return jobAnswer;
+}
 async function apiFetch() { return apiAnswer; }
 const jobActive = (j) => j.status === "running" || j.status === "queued";
 const refreshed = [];
@@ -295,6 +299,18 @@ const out = {};
   out.goneSaid = $("stt-msg").textContent.includes("restarted") && $("stt-msg").textContent.includes("Transcribe file carries on")
     && $("stt-cancel").hidden && !$("stt-file").disabled && !$("stt-gaps").disabled
     && !sttJobs.has("z") && sttFollowing === null && refreshed.at(-1) === "z" && $("stt-progress").hidden;
+  // One the restarted server queued again is followed on, as its new job.
+  timers.length = 0;
+  jobAnswer = (url) => {
+    if (url.startsWith("/api/jobs/jobOld")) throw Object.assign(new Error("gone"), { status: 404 });
+    return url.startsWith("/api/items/transcript") ? { ...T, job: "jobNew" } : { status: "queued" };
+  };
+  followSttJob("jobOld", "z");
+  await timers.shift()();
+  out.carriedOn = sttFollowing && sttFollowing.jobId === "jobNew" && sttJobs.get("z") === "jobNew"
+    && $("stt-file").disabled && announced.at(-1).includes("carries on");
+  sttUnfollow();
+  jobAnswer = { status: "queued" };
   // A file whose job the server runs (another tab, before a reload) picks it up on open.
   currentItem = { path: "s" };
   timers.length = 0;
@@ -320,7 +336,7 @@ def test_the_transcript_bar_in_node(tmp_path):
     run = subprocess.run([NODE, str(script), str(FRONTEND / "app.js")], capture_output=True, text=True, timeout=30)
     assert run.returncode == 0, run.stderr
     result = json.loads(run.stdout)
-    assert result == {k: True for k in result} and len(result) == 14, result
+    assert result == {k: True for k in result} and len(result) == 15, result
 
 
 def _html() -> str:

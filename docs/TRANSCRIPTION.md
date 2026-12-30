@@ -132,7 +132,9 @@ read-only root it says it can't.
   skip); on a file with no subtitles it's **Transcribe file**. **Transcribe selection**
   on the waveform transcribes the stretch you selected, again if it was done before, for
   a second go with **Model** medium.en. Each runs in the background at low priority, so it
-  can take a while: the bar shows its progress and **Cancel** (it keeps what's done). The
+  can take a while: the bar shows its progress and **Cancel** (it keeps what's done). A
+  server restart doesn't end one: it is queued again when the server starts and carries on
+  from what it had done, a folder's run too ([details](API.md#after-a-restart)). The
   lines whisper hears appear in the script and in search **in violet italics with an
   "auto" chip**, never mistaken for the subtitles (a screen reader hears "machine
   transcript"), and on the waveform's line lane in violet. They stay out of the video's

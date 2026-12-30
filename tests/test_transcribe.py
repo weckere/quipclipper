@@ -838,3 +838,22 @@ def test_a_runs_second_looks_share_one_budget(tmp_path, monkeypatch):
     windows = tr.look_windows([(100.0, 104.5)], (98.0, 106.5), budgets[0].left)
     assert windows  # a look still fits; the shared budget shrinks as looks are heard
     assert tr.LookBudget.of(4.5).left == tr.LOOK_SPAN  # one window at least
+
+
+def test_first_seconds_is_what_a_run_has_heard():
+    ranges = [(0.0, 10.0), (20.0, 25.0), (40.0, 50.0)]
+    assert tr.first_seconds(ranges, 0) == []
+    assert tr.first_seconds(ranges, 12) == [(0.0, 10.0), (20.0, 22.0)]
+    assert tr.first_seconds(ranges, 25) == ranges
+
+
+def test_a_command_told_to_stop_is_not_a_failed_one():
+    from quipclipper import idle
+
+    assert idle.terminated("/bin/whisper-cli", -15) and idle.terminated("whisper-cli", 143)
+    assert idle.terminated("/usr/bin/ffmpeg", 255)  # it catches the signal
+    assert not idle.terminated("whisper-cli", 255) and not idle.terminated("whisper-cli", -9)
+    assert not idle.terminated("ffmpeg", 0) and not idle.terminated("ffmpeg", 1)
+    with pytest.raises(tr.Terminated, match="python"):
+        tr._run([sys.executable, "-c", "import os; os.kill(os.getpid(), 15)"],
+                cancelled=None, timeout=600)

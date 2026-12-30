@@ -521,6 +521,7 @@ def filter_machine(cues: list[Cue], mode: str) -> list[Cue]:
 # Kept under these names for the transcription code and its tests.
 idle_argv = idle.wrap
 idle_env = idle.child_env
+Terminated = idle.Terminated  # whisper or ffmpeg was told to stop: the server is stopping
 
 
 def extract_argv(source: str | Path, out_wav: str | Path, *, start: float, duration: float,
@@ -609,6 +610,8 @@ def _run(argv: list[str], *, cancelled: Callable[[], bool] | None, timeout: floa
             proc.wait()
         reader.join(timeout=5)
     stderr = b"".join(err).decode(errors="replace")
+    if idle.terminated(argv[0], proc.returncode):
+        raise Terminated(Path(argv[0]).name)
     if proc.returncode != 0:
         tail = [ln for ln in stderr.strip().splitlines() if ln.strip()][-1:] or ["no output"]
         raise RuntimeError(f"{Path(argv[0]).name} failed ({proc.returncode}): {tail[0]}")
@@ -658,6 +661,8 @@ def transcribe_range(source: str | Path, start: float, end: float, *, cfg: Whisp
                 cues = _second_look(cfg, model_path, wav, t0, (start, end), cues, skip=skip,
                                     model=model, cancelled=cancelled, cwd=tmp,
                                     budget=look_budget)
+            except Terminated:
+                raise  # the server is stopping: this chunk is heard again, whole
             except (RuntimeError, OSError, EOFError, wave.Error):
                 pass  # a look whisper couldn't finish: the first pass still stands
     return cues
@@ -1359,6 +1364,18 @@ def plan_ranges(mode: str, *, real: list[Cue], duration: float | None, done: lis
     else:
         raise ValueError(f"Unknown mode {mode!r}: range, gaps or file.")
     return union(want) if redo else subtract(want, done)
+
+
+def first_seconds(ranges: Iterable[Range], seconds: float) -> list[Range]:
+    """The first ``seconds`` of ``ranges``: what a :func:`run` over them has heard, from
+    the ``done`` its ``progress`` reports."""
+    out = []
+    for a, b in ranges:
+        if seconds <= 0:
+            break
+        out.append((a, min(b, a + seconds)))
+        seconds -= b - a
+    return out
 
 
 def run(store: TranscriptStore, media: str | Path, ranges: list[Range], *, cfg: WhisperConfig,

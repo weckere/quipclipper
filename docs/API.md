@@ -275,14 +275,30 @@ that run whisper answer 503 and `/api/health`'s `transcribe.available` is false.
 
 | Method | Path | Purpose |
 |---|---|---|
-| POST | `/api/items/transcribe` | Start transcribing (job): `{path, mode, start, end, model, audio, redo}`. `mode` is `range` (`start`..`end`, seconds), `gaps` (every stretch of 4 s or more between subtitle lines) or `file`; omitted, it is `range` when `start` is given, else `gaps`. `model` names one the server has (`/api/health`'s `transcribe.models`: `small.en`, the default, and `medium.en` when installed); never a path. Parts done before are skipped unless `redo`. Returns `{job_id}` (`existing: true` when the same request is already queued or running). The job's `progress` reads `"1:10 of 4:00 transcribed"`, with `progress_done`/`progress_total`/`progress_left` in seconds ([jobs](#clipping--jobs)); `DELETE /api/jobs/{id}` stops it, keeping finished chunks (3 minutes each; a server restart stops it the same way). Its `result`: `{path, mode, model, transcribed: [[start, end]…], new_lines, transcript, note?}`. 422: a bad range (end before start, or past a week), a model the server lacks, or a YouTube/EPUB ref; 404: not a file; 503: transcription isn't set up. |
+| POST | `/api/items/transcribe` | Start transcribing (job): `{path, mode, start, end, model, audio, redo}`. `mode` is `range` (`start`..`end`, seconds), `gaps` (every stretch of 4 s or more between subtitle lines) or `file`; omitted, it is `range` when `start` is given, else `gaps`. `model` names one the server has (`/api/health`'s `transcribe.models`: `small.en`, the default, and `medium.en` when installed); never a path. Parts done before are skipped unless `redo`. Returns `{job_id}` (`existing: true` when the same request is already queued or running). The job's `progress` reads `"1:10 of 4:00 transcribed"`, with `progress_done`/`progress_total`/`progress_left` in seconds ([jobs](#clipping--jobs)); `DELETE /api/jobs/{id}` stops it, keeping finished chunks (3 minutes each). A server restart doesn't end the request: it is [queued again](#after-a-restart) and carries on from there. Its `result`: `{path, mode, model, transcribed: [[start, end]…], new_lines, transcript, note?}`. 422: a bad range (end before start, or past a week), a model the server lacks, or a YouTube/EPUB ref; 404: not a file; 503: transcription isn't set up. |
 | GET | `/api/items/transcript?path=&fmt=&lines=&source=` | A file's machine transcript (json): `{path, stored, library, writable, sidecar_name, lines: [{start, end, text, source}]}`. `stored` is `{ranges, covered, lines, models, language, updated, engine}` or null; `library` names the copies next to the file. `fmt=srt` or `vtt` downloads the lines. By default `lines` holds the stored transcript and the library copies together; `lines=machine` gives only the stored lines no subtitle has (what Copy to library writes), `lines=all` the whole stored transcript, and then a `fmt=srt`/`vtt` with nothing to serve is a 404 (no transcript, or the subtitles have every line). `source=jellyfin`: `path` is as Jellyfin reports it, mapped as for [`POST /api/index/file`](#re-index-hooks) (503 while the map isn't derived yet). The Jellyfin plugin's subtitle provider reads these with its `transcripts.read` token. |
 | DELETE | `/api/items/transcript?path=` | Delete the stored transcript → `{deleted}` (a library copy stays). |
 | POST | `/api/items/transcript/library?path=` | Copy the machine lines (those no subtitle line has) next to the file as `<name>.<lang>.whisper.srt` → `{sidecar, lines}`. QuipClipper reads that file as machine lines, never as the file's subtitles; the captions then show them, and Jellyfin offers it as a subtitle track. 403 = a read-only folder (needs `writableMediaRoots`), 404 = no transcript, 409 = no line left that the subtitles don't already have. |
 | DELETE | `/api/items/transcript/library?path=` | Remove this file's copies next to it (`<name>.<lang>.whisper.srt`/`.vtt`; never another file's, such as `<name>.Part2.en.whisper.srt`) → `{removed}`. 403 = a read-only folder. |
-| POST | `/api/search/folder/transcribe` | Transcribe a folder's files one after another (job): `{path, mode, model}`. `mode=nosubs` (default) does whole files that have no subtitles, audio files with no transcript included; `gaps` does the gaps in every subtitled file. Files already done are skipped, and so is a file whose subtitles can't be checked (an `error` in its `files` entry: a whole-file run of a subtitled film would cost hours). In `gaps` mode, a file not indexed yet has its subtitles extracted first, at idle priority as the folder index does (Cancel stops that too). Returns `{job_id, candidates}`, or `{job_id: null, candidates: 0}` when there is nothing to do. Progress reads `"3/41 files, <name>: 1:10 of 4:00 transcribed"`; the `result` is `{path, mode, model, files: [{name, path, new_lines, error?}], new_lines, note}`. 400 = over 500 files (audio counted too) or not a folder; 422 = a model the server lacks. A server shutdown stops a running transcription (its finished chunks are kept) and drops queued ones. |
+| POST | `/api/search/folder/transcribe` | Transcribe a folder's files one after another (job): `{path, mode, model}`. `mode=nosubs` (default) does whole files that have no subtitles, audio files with no transcript included; `gaps` does the gaps in every subtitled file. Files already done are skipped, and so is a file whose subtitles can't be checked (an `error` in its `files` entry: a whole-file run of a subtitled film would cost hours). In `gaps` mode, a file not indexed yet has its subtitles extracted first, at idle priority as the folder index does (Cancel stops that too). Returns `{job_id, candidates}`, or `{job_id: null, candidates: 0}` when there is nothing to do. Progress reads `"3/41 files, <name>: 1:10 of 4:00 transcribed"`; the `result` is `{path, mode, model, files: [{name, path, new_lines, error?}], new_lines, note}`. 400 = over 500 files (audio counted too) or not a folder; 422 = a model the server lacks. A server restart [queues it again](#after-a-restart). |
 | GET | `/api/transcripts/orphans?stale=` | The stored transcripts a clean would delete, deleting nothing → `{count, orphans: [{file, path, reason}]}` (at most 200 listed). `reason` is `gone` (the media file was deleted), `stale` (only with `stale=true`: the media file was replaced since), `unreadable` (an older store format or a broken file) or `partial` (an interrupted save's temp file, over an hour old). A media file counts as gone only under a library root that is there and not empty, so a disk that isn't mounted loses nothing; a transcript of a file outside every root is left alone. |
 | POST | `/api/transcripts/clean?stale=` | Delete what the GET lists → `{count, removed}`. Only ever on request: nothing sweeps the store on a timer or a scan. Copies in the library are never touched. |
+
+#### After a restart
+
+Every `POST /api/items/transcribe` and `POST /api/search/folder/transcribe` is on record in
+the state dir (`transcribe-requests.json`) until its job is done, fails, or someone cancels
+it. A server that starts queues again what it finds there, in the same order: a new job with
+a new id, whose `label` ends in "carried on after a restart" and which `transcript.job` names
+for the item. Finished chunks aren't heard again, not even a `redo`'s. The old job's id
+answers 404. A request whose file is gone, whose model the server no longer has, or during
+which the server died three times in a row without finishing a chunk is dropped, with a line
+in the server's log. While transcription is off or not set up, or a media root isn't
+mounted, the requests under it wait for a later start.
+
+A job can read `failed`, "cut short from outside", when a service manager stopped whisper
+along with the server. It stays on record too; dismissing it (`DELETE /api/jobs/{id}`)
+forgets it.
 
 #### Transcribing audio an app sends
 
@@ -352,7 +368,7 @@ happens before the reply.
 An upload's audio waits in the state dir (`transcribe-uploads/`, one folder per upload, only
 the service can read it) and is deleted when its job ends, fails or is cancelled, also when
 it was cancelled before it started; a folder left by a crash is deleted when the server
-starts. The bundled nginx passes the body through as it arrives (`proxy_request_buffering
+starts, so a restart ends these jobs for good: send the audio again. The bundled nginx passes the body through as it arrives (`proxy_request_buffering
 off`) rather than spooling it.
 
 **Who may call it:** any API token (`QC_API_TOKEN`), a paired app's full-access token, or a
@@ -585,7 +601,8 @@ transcription also says it in numbers: `progress_done` of `progress_total` secon
 `progress_left` its estimate of the seconds to go (only while running, once it has run long
 enough to judge its pace), and for a folder transcription `progress_files: [i, n]`, the
 file it is on (the seconds are then that file's). Jobs live in the server's memory: a restart
-ends them, and `GET /api/jobs/{id}` then answers 404. `files` is
+ends them, and `GET /api/jobs/{id}` then answers 404 (a transcription of a library file or
+folder is [queued again](#after-a-restart) as a new job). `files` is
 `[{name, size, clip}]` once done, `result` is what some jobs hand back (above), and
 `error` is the failure message on a failed job.
 

@@ -83,7 +83,8 @@ def _idle_cwd() -> str:
 
 def _run(cmd: list[str], timeout: float) -> subprocess.CompletedProcess:
     """``subprocess.run(cmd)`` capturing text output, through quipclipper.idle inside
-    :func:`at_idle_priority`. Raises ``subprocess.TimeoutExpired`` after ``timeout``."""
+    :func:`at_idle_priority`. Raises ``subprocess.TimeoutExpired`` after ``timeout``, and
+    at idle priority :class:`quipclipper.idle.Terminated` for a command told to stop."""
     if not getattr(_idle, "on", False):
         return subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
     cancelled = _idle.cancelled
@@ -95,6 +96,8 @@ def _run(cmd: list[str], timeout: float) -> subprocess.CompletedProcess:
         while True:
             try:
                 out, err = proc.communicate(timeout=0.5)
+                if idle.terminated(cmd[0], proc.returncode):
+                    raise idle.Terminated(Path(cmd[0]).name)
                 return subprocess.CompletedProcess(cmd, proc.returncode, out, err)
             except subprocess.TimeoutExpired:
                 if cancelled is not None and cancelled():

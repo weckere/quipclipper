@@ -96,6 +96,7 @@ from quipclipper_web import folder_cache
 from quipclipper_web import hls_segments, media_links, play_targets, start_links
 from quipclipper_web import index_changes as index_changes_mod
 from quipclipper_web import line_index as line_index_mod
+from quipclipper_web import stt_requests as stt_requests_mod
 from quipclipper_web.bookmarks import BookmarkStore
 from quipclipper_web.config import Settings
 from quipclipper_web.jobs import JobRegistry
@@ -716,7 +717,8 @@ def create_app(settings: Settings | None = None,
     peak_store = peaks.PeakStore(settings.state_dir)
     # Machine transcripts (M21), in the state dir and never next to the media. They run
     # one at a time in their own pool, so a transcription never takes a clip slot; and
-    # only when someone asks (D-037): nothing here starts one on its own.
+    # only when someone asks (D-037): nothing here starts one on its own. A restart queues
+    # again what was asked for and hadn't ended (stt_requests).
     transcripts = stt.TranscriptStore(settings.state_dir / "transcripts")
     # On where whisper-cli and a model are installed, unless QC_TRANSCRIBE says otherwise
     # (D-053): off, no endpoint here answers, and stored transcripts and library copies stay
@@ -728,6 +730,8 @@ def create_app(settings: Settings | None = None,
     upload_dir = settings.state_dir / "transcribe-uploads"
     upload_lock = threading.Lock()
     active_stt: dict[str, str] = {}
+    # The ones asked for that haven't ended, on disk: a restart queues them again.
+    stt_requests = stt_requests_mod.RequestStore(settings.state_dir)
     # The library index (M20): one job at a time, only when someone starts it.
     lib_jobs = JobRegistry(max_workers=1)
     lib_log = lib_index.RunLog(settings.state_dir)
@@ -854,6 +858,9 @@ def create_app(settings: Settings | None = None,
                          daemon=True).start()
         # Uploads a crash or a kill left behind: nothing uploaded outlives its job.
         shutil.rmtree(upload_dir, ignore_errors=True)
+        _app.state.stt_resume = threading.Thread(target=_stt_resume, name="qc-stt-resume",
+                                                 daemon=True)
+        _app.state.stt_resume.start()  # what the last run was asked for and didn't finish
         yield
         lines_stop.set()
         lines.close()
@@ -866,6 +873,7 @@ def create_app(settings: Settings | None = None,
         dl_jobs.shutdown()
         yt_jobs.shutdown()
         stt_jobs.shutdown(cancel=True)  # stop whisper now, not after every queued run
+        stt_requests.stopped()  # here: the process may be gone before its worker says so
         lib_jobs.shutdown(cancel=True)  # a rerun resumes from the cache
         index_changes.flush()
         peak_store.shutdown()
@@ -2779,9 +2787,10 @@ def create_app(settings: Settings | None = None,
 
     # --- machine transcription (M21) -------------------------------------------------
     # Only ever on request (D-037): these endpoints are the only way a transcription
-    # starts. Each runs as a job in stt_jobs (one at a time) at idle priority, with at
-    # most 3 whisper threads (quipclipper.transcribe), and can be cancelled between or
-    # during chunks; finished chunks are kept.
+    # starts (a restart runs their code again for the requests it cut short). Each runs as
+    # a job in stt_jobs (one at a time) at idle priority, with at most 3 whisper threads
+    # (quipclipper.transcribe), and can be cancelled between or during chunks; finished
+    # chunks are kept.
 
     def _stt_on() -> None:
         if not stt_on:
@@ -2811,16 +2820,21 @@ def create_app(settings: Settings | None = None,
         return f"{h}:{rest // 60:02d}:{rest % 60:02d}" if h else f"{rest // 60}:{rest % 60:02d}"
 
     def _transcribe(job, p: Path, mode: str, *, start=None, end=None, model: str,
-                    audio: int = 0, redo: bool = False, prefix: str = "") -> dict:
+                    audio: int = 0, redo: bool = False, prefix: str = "",
+                    entry: stt_requests_mod.Entry) -> dict:
         """Transcribe what ``mode`` asks of one file; the job's progress follows it. Returns
         the job's result (also used by the folder job). A file not indexed yet has its
         subtitles extracted first, at idle priority as the folder index does (BE-4);
         Cancel stops that with :class:`Cancelled`. The gaps of a file whose subtitles
         couldn't be read are unknown, so that run fails rather than becoming the whole file
-        (hours of whisper because a probe timed out on a busy host)."""
+        (hours of whisper because a probe timed out on a busy host). ``entry``, the request
+        on record, learns of each finished chunk; a redo skips what it had heard again
+        before a restart, as long as the transcript still has it."""
         with at_idle_priority(lambda: job.cancel_requested):
             try:
                 real = sub_cache.resolve(p)
+            except stt.Terminated:
+                raise  # the server is stopping, which says nothing about the subtitles
             except (ValueError, FileNotFoundError, RuntimeError) as exc:
                 if mode == "gaps" and not sub_cache.mark_no_subs(p):
                     raise RuntimeError(
@@ -2833,6 +2847,10 @@ def create_app(settings: Settings | None = None,
         ranges = stt.plan_ranges(mode, real=real, duration=duration,
                                  done=have.ranges if have else [], start=start, end=end,
                                  redo=redo)
+        redone = []
+        if redo and entry.redone and have:
+            redone = stt.subtract(entry.redone, stt.subtract(entry.redone, have.ranges))
+            ranges = stt.subtract(ranges, redone)
         result = {"path": str(p), "mode": mode, "model": model,
                   "transcribed": [list(r) for r in ranges]}
         if not ranges:
@@ -2843,6 +2861,9 @@ def create_app(settings: Settings | None = None,
         def progress(done: float, total: float) -> None:
             job.progress = f"{prefix}{_clock(done)} of {_clock(total)} transcribed"
             job.report(done, total)
+            if done > 0:
+                entry.heard(stt.union([*redone, *stt.first_seconds(ranges, done)])
+                            if redo else None)
 
         t = None
         try:
@@ -2856,9 +2877,101 @@ def create_app(settings: Settings | None = None,
         result.update(new_lines=len(heard), transcript=t.summary() if t else None)
         return result
 
+    def _stt_submit(key: str, kind: str, request: dict, fn, label: str,
+                    left: stt_requests_mod.Entry | None = None) -> dict:
+        """Queue a transcription, on record until it ends; an identical one queued or
+        running answers instead. ``left``: the record a restart left, which this carries on.
+
+        The record goes when the job is done, fails, or someone cancels or dismisses it. It
+        stays when the server stops under the job: at shutdown, or on the SIGTERM a service
+        manager sends whisper along with the server, which can end the job before the
+        shutdown has begun."""
+        with stt_submit:
+            prev = _stt_existing(key)
+            if prev is not None:
+                return {"job_id": prev.id, "existing": True}
+            if left is not None and not stt_requests.has(left):
+                return {"job_id": None}  # asked for again, and over, since the start
+            entry = stt_requests.add(key, kind, request, left)  # before the job can end
+            if left is None and entry.crashes:
+                entry.keep()  # a person asked: a fresh count
+            told_to_stop = []
+
+            def run_job(job) -> list[Path]:
+                if not stopping[0]:
+                    entry.began()
+                try:
+                    paths = fn(job, entry)
+                except stt.Terminated:
+                    told_to_stop.append(True)
+                    raise RuntimeError("The transcription was cut short from outside, most "
+                                       "likely because the server is stopping. It carries on "
+                                       "when the server next starts.") from None
+                if not job.cancel_requested:
+                    entry.drop()  # done, even if the server is stopping by now
+                return paths
+
+            def over() -> None:
+                entry.keep() if stopping[0] or told_to_stop else entry.drop()
+
+            job = stt_jobs.submit(
+                run_job, label=label + (", carried on after a restart" if left else ""),
+                cancellable=True, cleanup=over, on_cancel=entry.drop)
+            active_stt[key] = job.id
+        return {"job_id": job.id}
+
+    def _stt_resume() -> None:
+        """Queue again, in their order, the transcriptions the last run of the server left
+        unfinished, as if asked for afresh. One that can't run any more is dropped with a
+        log line. All are kept for a later start while transcription is off or not set up,
+        and so is one whose media root isn't mounted. Runs in its own thread: a sleeping
+        disk must not hold up the start."""
+        left = stt_requests.list()
+        if not left:
+            return
+        if not stt_on or not settings.whisper.available:
+            log.warning("transcription is %s: %d unfinished transcription(s) kept for a later "
+                        "start", "not set up" if stt_on else "off", len(left))
+            return
+        for entry in left:
+            if stopping[0]:
+                return
+            what = entry.request.get("path")
+            try:
+                if entry.crashes >= stt_requests_mod.MAX_CRASHES:
+                    raise ValueError(f"the server died {entry.crashes} times while it ran")
+                if _root_missing(Path(what)):
+                    log.warning("kept an unfinished transcription for a later start, its media "
+                                "root isn't mounted: %s", what)
+                    continue
+                if entry.kind == "folder":
+                    r = _start_folder_transcribe(FolderTranscribeRequest(**entry.request), entry)
+                else:
+                    r = _start_transcribe(TranscribeRequest(**entry.request), entry)
+            except Exception as exc:  # noqa: BLE001 -- one bad record never stops the rest
+                log.warning("dropped the unfinished transcription of %s: %s", what,
+                            getattr(exc, "detail", None) or exc)
+                entry.drop()
+                continue
+            entry.drop()  # the job has its own record now (or there was nothing left to do)
+            if r["job_id"] is not None:
+                log.info("carrying on the transcription of %s after a restart", what)
+
+    def _root_missing(p: Path) -> bool:
+        """``p`` is under a media root that isn't there or is empty (not mounted)."""
+        for root in settings.media_roots:
+            r = Path(os.path.realpath(root))
+            if (p == r or r in p.parents) and not _root_mounted(r):
+                return True
+        return False
+
     @app.post("/api/items/transcribe")
     def transcribe_item(req: TranscribeRequest) -> dict:
         """Start transcribing a range, a file's gaps or a whole file (a job; poll it)."""
+        return _start_transcribe(req)
+
+    def _start_transcribe(req: TranscribeRequest,
+                          left: stt_requests_mod.Entry | None = None) -> dict:
         _stt_required()
         p = _library_media(req.path)
         mode = req.mode or ("range" if req.start is not None else "gaps")
@@ -2873,20 +2986,15 @@ def create_app(settings: Settings | None = None,
         what = {"range": f"{_clock(req.start or 0)}–{_clock(req.end or 0)}",
                 "gaps": "the gaps", "file": "the whole file"}[mode]
 
-        def run_job(job) -> list[Path]:
+        def run_job(job, entry) -> list[Path]:
             with contextlib.suppress(Cancelled):  # cancelled while extracting subtitles
-                job.result = _transcribe(job, p, mode, start=req.start, end=req.end,
-                                         model=model, audio=req.audio, redo=req.redo)
+                job.result = _transcribe(job, p, mode, start=req.start, end=req.end, model=model,
+                                         audio=req.audio, redo=req.redo, entry=entry)
             return []
 
-        with stt_submit:
-            prev = _stt_existing(key)
-            if prev is not None:
-                return {"job_id": prev.id, "existing": True}
-            job = stt_jobs.submit(run_job, label=f"Transcribe {what} of {p.name} ({model})",
-                                  cancellable=True)
-            active_stt[key] = job.id
-        return {"job_id": job.id}
+        return _stt_submit(key, "item", {**req.model_dump(), "path": str(p), "mode": mode,
+                                         "model": model},
+                           run_job, f"Transcribe {what} of {p.name} ({model})", left)
 
     def _real_cues(p: Path) -> list:
         """A file's subtitle lines (its own, not machine ones); none when they can't be read."""
@@ -3108,6 +3216,10 @@ def create_app(settings: Settings | None = None,
         """Transcribe a folder's files one after another (a job; cancellable): whole files
         with no subtitles (``nosubs``), or the gaps in every subtitled file (``gaps``).
         Files already done are skipped. ``{job_id: null, candidates: 0}`` = nothing to do."""
+        return _start_folder_transcribe(req)
+
+    def _start_folder_transcribe(req: FolderTranscribeRequest,
+                                 left: stt_requests_mod.Entry | None = None) -> dict:
         _stt_required()
         folder = _resolve(req.path)
         if not folder.is_dir():
@@ -3147,10 +3259,14 @@ def create_app(settings: Settings | None = None,
                 try:
                     return bool(find_sidecar(v, settings.subtitle_langs)) or any(
                         is_text_subtitle(t) for t in list_embedded_tracks(v))
+                except stt.Terminated:
+                    raise  # the server is stopping
                 except (OSError, ValueError, RuntimeError):
                     return None
             try:
                 return bool(sub_cache.resolve(v))
+            except stt.Terminated:
+                raise
             except (ValueError, FileNotFoundError, RuntimeError):
                 return False if sub_cache.mark_no_subs(v) else None
 
@@ -3162,7 +3278,7 @@ def create_app(settings: Settings | None = None,
 
         video_set = {r for r in map(inside, videos) if r is not None}
 
-        def run_job(job) -> list[Path]:
+        def run_job(job, entry) -> list[Path]:
             files = []
             todo = [*videos, *bare]
             # Telling a file's gaps needs its subtitle lines, and extracting them is the
@@ -3189,10 +3305,13 @@ def create_app(settings: Settings | None = None,
                             continue  # nosubs skips subtitled files; gaps skips the rest
                         try:
                             r = _transcribe(job, v, "gaps" if subbed else "file", model=model,
-                                            prefix=f"{i}/{len(todo)} files, {v.name}: ")
+                                            prefix=f"{i}/{len(todo)} files, {v.name}: ",
+                                            entry=entry)
                             one["new_lines"] = r.get("new_lines", 0)
                             if r.get("transcribed"):
                                 files.append(one)
+                        except stt.Terminated:
+                            raise  # the server is stopping: not this file's failure
                         except (ValueError, RuntimeError, OSError) as exc:
                             one["error"] = str(exc)
                             files.append(one)
@@ -3208,14 +3327,10 @@ def create_app(settings: Settings | None = None,
             return []
 
         what = "files without subtitles" if req.mode == "nosubs" else "the gaps in every file"
-        with stt_submit:
-            prev = _stt_existing(key)
-            if prev is not None:
-                return {"job_id": prev.id, "existing": True, "candidates": candidates}
-            job = stt_jobs.submit(run_job, label=f"Transcribe {what} in {folder.name} ({model})",
-                                  cancellable=True)
-            active_stt[key] = job.id
-        return {"job_id": job.id, "candidates": candidates}
+        started = _stt_submit(key, "folder", {"path": str(folder), "mode": req.mode,
+                                              "model": model},
+                              run_job, f"Transcribe {what} in {folder.name} ({model})", left)
+        return {**started, "candidates": candidates}
 
     @app.post("/api/media/fetch-subs")
     def fetch_subs_file(path: str = Query(...)) -> dict:

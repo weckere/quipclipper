@@ -6,7 +6,8 @@ job and returns an id; ``GET /api/jobs/{id}`` polls for status; finished jobs
 expose a download path.
 
 The registry lives in memory — restarting the server clears it.  For a
-single-server, single-user appliance this is fine.
+single-server, single-user appliance this is fine; transcriptions, which can run for hours,
+are also recorded on disk and queued again at the next start (:mod:`.stt_requests`).
 """
 
 from __future__ import annotations
@@ -68,6 +69,9 @@ class Job:
     # before it started, or dropped at shutdown (an upload's temporary files).
     cleanup: Callable[[], None] | None = field(default=None, repr=False)
     _cleaned: bool = field(default=False, repr=False)
+    # Runs when someone cancels the job, or dismisses it once it's over; never at shutdown,
+    # whose stop is not a person's.
+    on_cancel: Callable[[], None] | None = field(default=None, repr=False)
 
     # The estimate waits for this much work and wall time since its baseline, so the first
     # chunk's start-up (loading a model, decoding) doesn't swing it wildly.
@@ -138,11 +142,12 @@ class JobRegistry:
 
     def submit(self, fn: Callable[[Job], list[Path]], *, label: str = "",
                cancellable: bool = False, cleanup: Callable[[], None] | None = None,
-               owner: str | None = None) -> Job:
+               owner: str | None = None,
+               on_cancel: Callable[[], None] | None = None) -> Job:
         """Queue ``fn``. ``cleanup`` runs once when the job is over, however it ends
-        (see :attr:`Job.cleanup`)."""
+        (see :attr:`Job.cleanup`); ``on_cancel`` when someone cancels or dismisses it."""
         job = Job(id=uuid.uuid4().hex[:12], label=label, cancellable=cancellable,
-                  cleanup=cleanup, owner=owner)
+                  cleanup=cleanup, owner=owner, on_cancel=on_cancel)
         cutoff = time.time() - self.MAX_FINISHED_AGE
         with self._lock:
             for jid, j in list(self._jobs.items()):
@@ -172,6 +177,7 @@ class JobRegistry:
             if job.status in (Status.done, Status.failed, Status.cancelled):
                 del self._jobs[job_id]
                 self._futures.pop(job_id, None)
+                self._cancelled(job)
                 return True
             if job.status == Status.running:
                 return False  # in flight; the subprocess timeout will free it
@@ -185,6 +191,7 @@ class JobRegistry:
             else:
                 cancelled = False
         if cancelled:
+            self._cancelled(job)
             self._clean(job)
             return True
         return False  # the worker grabbed it between our checks: treat it as running
@@ -211,6 +218,15 @@ class JobRegistry:
                 self._clean(job)
 
     @staticmethod
+    def _cancelled(job: Job) -> None:
+        """Run the job's ``on_cancel``: a person ended it."""
+        if job.on_cancel is not None:
+            try:
+                job.on_cancel()
+            except Exception:
+                pass  # never fails the cancel
+
+    @staticmethod
     def _clean(job: Job) -> None:
         """Run the job's cleanup, once."""
         if job.cleanup is None or job._cleaned:
@@ -230,6 +246,7 @@ class JobRegistry:
         if job is None or not job.cancellable:
             return False
         job.cancel_requested = True
+        self._cancelled(job)
         return True
 
     def _run(self, job: Job, fn: Callable[[Job], list[Path]]) -> None:
