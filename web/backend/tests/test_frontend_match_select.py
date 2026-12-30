@@ -48,8 +48,10 @@ def test_a_match_clicked_before_the_file_is_ready_still_selects_and_plays():
     assert "if (currentItem) pendingCueSelect = { start, end, say }" in body
     assert "selectCueRange(start, end, { say })" in _js()
     # ...and a seek before the element has metadata is done again once it has.
-    seek = _function("seekTo")
-    assert "if (player.readyState < 1)" in seek and "if (currentItem !== item) return;" in seek
+    assert "seekPlayer(seconds, true)" in _function("seekTo")
+    seek = _function("seekPlayer")
+    assert "if (player.readyState < 1)" in seek
+    assert "if (currentItem === item) seekPlayer(t, play);" in seek
 
 
 def test_a_library_hit_opens_its_file_with_the_lines_selected():

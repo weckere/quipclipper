@@ -156,39 +156,10 @@ function loadHlsLib() {
 }
 
 function destroyHls() {
-  cancelHeldSeek();
   if (hls) {
     try { hls.destroy(); } catch { /* already gone */ }
     hls = null;
   }
-}
-
-// --- Seeks past a growing transcode (M20) ---
-// An HLS playlist that is still growing (EXT-X-ENDLIST not yet written) lets the element
-// seek only as far as it goes, and clamps a seek past it to the playlist's end: a line at
-// 36:17 played from 22:05. Such a seek is held instead (paused, with a note) and made once
-// the playlist reaches it. The server's playlists have been the whole file from the first
-// request since D-149, so nothing is held today; this stays as the guard for one that grows.
-let heldSeek = null;  // { t, play, item, timer } while a seek waits for the transcode
-
-/** The end of what the element can seek to now (0 before it has a playlist). */
-function seekableEnd(player) {
-  const s = player.seekable;
-  return s.length ? s.end(s.length - 1) : 0;
-}
-
-/** How far the transcode has segmented. Under hls.js the element's duration is the
- *  probed one from the start (startHls), so its seekable range spans the whole file and
- *  only the playlist knows; Safari's own player seeks as far as the playlist goes. */
-function transcodeEdge(player) {
-  if (hls) return hls.latestLevelDetails ? hls.latestLevelDetails.edge : 0;
-  return seekableEnd(player);
-}
-
-/** True when `t` lies past what a still-growing transcode has segmented so far (`edge`,
- *  transcodeEdge). A finished playlist holds nothing back. */
-function beyondTranscodeEdge(t, edge, growing) {
-  return growing && t > edge + 0.5;
 }
 
 /** The playlist's start (D-149): the server lays its segment grid through the keyframe at
@@ -197,104 +168,20 @@ function hlsStart(at) {
   return at > 0 ? `&start=${Math.round(at * 1000) / 1000}` : "";
 }
 
-/** Is the element playing an HLS playlist (hls.js, or Safari's own)? */
-function isHlsSource(player) {
-  return !!hls || player.src.includes("/api/media/hls");
-}
-
-/** Is the playlist still growing? hls.js knows (a playlist without EXT-X-ENDLIST is
- *  "live"; before its first load, assume so). Safari's own player doesn't say: there, a
- *  playlist short of the probed duration by more than a segment is still growing. */
-function transcodeGrowing(player) {
-  if (hls) return hls.latestLevelDetails ? hls.latestLevelDetails.live : true;
-  return currentDuration > 0 && seekableEnd(player) < currentDuration - HLS_SEGMENT_SLACK;
-}
-const HLS_SEGMENT_SLACK = 15;  // a long segment (EXT-X-TARGETDURATION; hls_segments.STEP is 10)
-
-/** Seek the element to `t` (and play, if asked), or hold the seek while a transcode
- *  hasn't segmented that far yet. */
+/** Seek the element to `t` (and play, if asked). Before it has metadata (an HLS stream still
+ *  attaching, a cold transcode) a seek can be lost, or overwritten as the source loads, so it
+ *  is made again once it has it. */
 function seekPlayer(t, play) {
   const player = $("player");
-  cancelHeldSeek();
-  if (isHlsSource(player) && beyondTranscodeEdge(t, transcodeEdge(player), transcodeGrowing(player))) {
-    holdSeek(t, play);
-    return;
-  }
   player.currentTime = t;
+  if (player.readyState < 1) {
+    const item = currentItem;
+    player.addEventListener("loadedmetadata", () => {
+      if (currentItem === item) seekPlayer(t, play);
+    }, { once: true });
+  }
   if (play) player.play().catch(() => {});
 }
-
-function holdSeek(t, play) {
-  const player = $("player");
-  player.pause();
-  const held = heldSeek = { t, play, item: currentItem, timer: null };
-  const tick = () => {
-    if (heldSeek !== held) return;
-    if (currentItem !== held.item) { cancelHeldSeek(); return; }
-    const edge = transcodeEdge(player);
-    if (!beyondTranscodeEdge(t, edge, transcodeGrowing(player))) {
-      cancelHeldSeek();
-      seekPlayer(t, held.play);
-      return;
-    }
-    $("preview-note").textContent =
-      `⏳ Transcoding the audio — this jumps to ${formatTime(t)} once it gets there ` +
-      `(ready up to ${formatTime(edge)}).`;
-  };
-  held.timer = setInterval(tick, 1000);
-  tick();
-}
-
-/** Drop a held seek: a new seek, another item or source, the user pressing play. */
-function cancelHeldSeek() {
-  if (!heldSeek) return;
-  clearInterval(heldSeek.timer);
-  heldSeek = null;
-  $("preview-note").textContent = "";
-}
-// Play pressed while a seek waits plays from where the player is. (Not its seeks: hls.js
-// moves the element itself, to its start position, and that mustn't drop the hold.)
-// Chrome's seek bar pauses while it is dragged and plays again on release: a play that
-// soon after a pick on the bar is the pick's, so the seek plays once it lands.
-$("player").addEventListener("play", () => {
-  if (!heldSeek) return;
-  if (heldSeek.fromBar && performance.now() < heldSeek.fromBar) {
-    heldSeek.play = true;
-    $("player").pause();
-    return;
-  }
-  cancelHeldSeek();
-});
-
-// The native seek bar spans the whole file under hls.js (startHls), so a pick on it can land
-// past the transcode's edge, where the element has nothing to play. It is held like any other
-// seek, and the element goes back to where it was (no further than the edge) to wait.
-const BAR_RELEASE_MS = 1000;  // how long after a pick on the bar its release's play may come
-let lastPlayhead = 0;  // the element's position before the seek in flight
-$("player").addEventListener("timeupdate", () => {
-  const player = $("player");
-  if (!player.seeking) lastPlayhead = player.currentTime;
-});
-$("player").addEventListener("seeking", () => {
-  const player = $("player");
-  if (!hls) return;
-  const t = player.currentTime;
-  const edge = transcodeEdge(player);
-  if (!beyondTranscodeEdge(t, edge, transcodeGrowing(player))) {
-    // Dragged back inside before letting go: that pick wins (not the element going back).
-    if (heldSeek && heldSeek.fromBar && Math.abs(t - heldSeek.back) > 0.01) cancelHeldSeek();
-    return;
-  }
-  // hls.js's own seek to its start position is a seek already held (a link's t=).
-  if (!heldSeek || Math.abs(heldSeek.t - t) > 0.5) {
-    const play = !player.paused;
-    cancelHeldSeek();
-    holdSeek(t, play);
-    heldSeek.fromBar = performance.now() + BAR_RELEASE_MS;
-  }
-  heldSeek.back = Math.min(lastPlayhead, edge);
-  player.currentTime = heldSeek.back;
-});
 
 let currentView = "browser";  // browser | item | clips | bookmarks
 const NAV_FOR_VIEW = { browser: "library-link", item: "library-link", clips: "clips-link", bookmarks: "bookmarks-link", sets: "sets-link" };
@@ -2364,22 +2251,10 @@ function seekTo(seconds) {
   if (transcodeOffset > 0 || player.src.includes("/api/media/transcode")) {
     // For transcoded streams, request a new segment from the server
     player.dispatchEvent(new CustomEvent("transcode-seek", { detail: seconds }));
-  } else if (isHlsSource(player)) {
-    seekPlayer(seconds, true);  // held while the transcode hasn't got that far
-    return;
+    player.play().catch(() => {});
   } else {
-    player.currentTime = seconds;
-    // Before the element has metadata (an HLS stream still attaching, a cold transcode) the
-    // seek can be lost, or overwritten as it loads: seek and play again once it has it.
-    if (player.readyState < 1) {
-      const item = currentItem;
-      player.addEventListener("loadedmetadata", () => {
-        if (currentItem !== item) return;
-        seekPlayer(seconds, true);
-      }, { once: true });
-    }
+    seekPlayer(seconds, true);
   }
-  player.play().catch(() => {});
 }
 
 /** A clean display title for an item: the containing folder's name (movies
@@ -2716,9 +2591,8 @@ async function openItem(path, name, opts) {
           if (data && data.fatal && hls === inst) fallbackToPipe(playerTime());
         });
         inst.loadSource(url);
-        // The seek bar spans the probed duration, whatever the playlist says: hls.js keeps a
-        // duration override over the playlist's (M20; a growing playlist once made the bar
-        // read 30:00 on a 2:07 film).
+        // The seek bar spans the probed duration: hls.js keeps a duration override over the
+        // playlist's.
         inst.attachMedia(probedDuration > 0
           ? { media: player, overrides: { duration: probedDuration } }
           : player);

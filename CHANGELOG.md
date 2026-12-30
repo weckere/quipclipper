@@ -47,6 +47,14 @@ Every commit on `dev` that changes behaviour adds a line under **Unreleased**;
   the file it is on and resumes at the next start, running folder searches answer 503, and
   other open requests get 10 seconds.
 
+### Fixed
+
+- A line clicked while a converted file (AC3 or DTS audio, video being re-encoded) is still
+  attaching to the player no longer waits, paused, under a "Transcoding the audio" note for
+  up to a second, and it wins over the time of the link that opened the file. The code that
+  held seeks until a growing transcode reached them is gone: since 0.12.0 the player gets
+  the whole file's playlist at once.
+
 ## [0.12.0] - 2026-12-11
 
 ### Fixed

@@ -274,15 +274,16 @@ Matches under 60 are left out (`--min-score` in the CLI, `min_score` in the API)
 Opening a file opens its workspace.
 
 - **The player** plays the file. When the browser can't play its audio (AC3, DTS, FLAC…)
-  or video (HEVC in Firefox, XviD, MPEG-2…), the server converts it on the fly (with
-  Intel Quick Sync when there is one) and a note says seeking may be slower; iOS plays an
-  HLS stream instead. The seek bar spans the whole file while the conversion runs: a point
-  past what it has reached waits, paused, with a note, and plays once it gets there. The header has the **Subtitles**, audio and **Channels** pickers: they
-  change playback and what the clip contains (the subtitle you pick becomes the clip's
-  default track). Channels, for stereo and surround tracks, picks a group (Front, Surround,
-  Center, LFE) or one channel (Left, Right, Back left, …; Both / Left / Right on stereo):
-  you hear only that, the waveform draws only that, and Make clip cuts it to one audio
-  file. It is hidden on iOS, whose player can't switch it.
+  or video (HEVC in Firefox, XviD, MPEG-2…), the server converts it on the fly (with Intel
+  Quick Sync when there is one), a few seconds at a time from wherever you play or seek,
+  so any point of the file starts within a second or a few; a note says seeking may be
+  slower when the video is converted. iOS plays every video this way. The header has the
+  **Subtitles**, audio and **Channels** pickers: they change playback and what the clip
+  contains (the subtitle you pick becomes the clip's default track). Channels, for stereo
+  and surround tracks, picks a group (Front, Surround, Center, LFE) or one channel (Left,
+  Right, Back left, …; Both / Left / Right on stereo): you hear only that, the waveform
+  draws only that, and Make clip cuts it to one audio file. It is hidden on iOS, whose
+  player can't switch it.
 - **The dialogue map** under the player shows where the talking is over the whole file:
   the selection in amber (the range ▶ plays: selected lines, or a waveform range, I / O, a
   bookmark or a link's span, with Before / After), the playhead in blue, and the waveform's

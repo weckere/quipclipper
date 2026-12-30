@@ -972,6 +972,10 @@ ahead and every cut kept on disk under the state dir:
   presentation times (an edit list made them 0.1 s late), and `-output_ts_offset 10` keeps
   the first segment's decode times above zero. Every segment's `moov` is the same, so the
   first cut writes the one `init.mp4`.
+- *Seeks.* The whole playlist is there from the start, so the frontend seeks anywhere at
+  once (`seekPlayer` in `app.js`), with no waiting for a transcode to get there. Only a seek
+  made before the element has metadata needs care: it can be lost or overwritten as the
+  stream attaches, so it is made again on `loadedmetadata`.
 - *Why fMP4,* not MPEG-TS like the start links: Safari plays HEVC over HLS only in fMP4.
 
 Measured on wizrock against the live library (2026-11-27): the line's segment is ready
