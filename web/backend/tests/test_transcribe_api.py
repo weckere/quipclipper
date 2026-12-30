@@ -19,16 +19,19 @@ from quipclipper_web.config import Settings
 needs_ffmpeg = pytest.mark.skipif(shutil.which("ffmpeg") is None, reason="needs ffmpeg")
 
 # Hears one sung line 2.5-4 s into whatever it's given (and a "[Music]" it should drop);
-# FAKE_WHISPER_SLEEP makes it slow, to cancel it.
+# it takes until the FAKE_WHISPER_HOLD file is gone (``busy_whisper``), to cancel it.
 FAKE_WHISPER = textwrap.dedent('''\
     #!{python}
     import json, os, sys, time
     a = sys.argv[1:]
-    time.sleep(float(os.environ.get("FAKE_WHISPER_SLEEP") or 0))
+    while os.path.exists(os.environ.get("FAKE_WHISPER_HOLD", "")):
+        time.sleep(0.05)
     segs = [{{"offsets": {{"from": 2500, "to": 4000}}, "text": " ♪ Driving way too fast ♪"}},
             {{"offsets": {{"from": 4000, "to": 5000}}, "text": " [Music]"}}]
     json.dump({{"transcription": segs}}, open(a[a.index("-of") + 1] + ".json", "w"))
 ''')
+
+PATIENCE = 600  # seconds before a wait gives up on a hang; no test's outcome depends on it
 
 SRT = "1\n00:00:00,500 --> 00:00:01,500\nWhy won't she be mine?\n"
 
@@ -66,14 +69,25 @@ def _tone(path: Path, seconds: float = 12.0) -> Path:
     return path
 
 
-def _wait(c: TestClient, job_id: str, timeout: float = 60) -> dict:
-    deadline = time.monotonic() + timeout
-    while time.monotonic() < deadline:
+def _wait(c: TestClient, job_id: str, *, until=("done", "failed", "cancelled")) -> dict:
+    """The job once its status is one of ``until``, however long the machine takes."""
+    deadline = time.monotonic() + PATIENCE
+    while True:
         job = c.get(f"/api/jobs/{job_id}").json()
-        if job["status"] in ("done", "failed", "cancelled"):
+        if job["status"] in until:
             return job
-        time.sleep(0.1)
-    raise AssertionError(f"job {job_id} still {job['status']}")
+        assert time.monotonic() < deadline, f"job {job_id} still {job['status']}"
+        time.sleep(0.05)
+
+
+@pytest.fixture
+def busy_whisper(tmp_path, monkeypatch):
+    """The fake whisper-cli hears on until it's killed (or the test is over)."""
+    hold = tmp_path / "whisper-holds"
+    hold.touch()
+    monkeypatch.setenv("FAKE_WHISPER_HOLD", str(hold))
+    yield
+    hold.unlink()
 
 
 @pytest.fixture
@@ -186,24 +200,20 @@ def test_copy_refuses_a_read_only_folder(env, song):
 
 
 @needs_ffmpeg
-def test_a_running_transcription_cancels_and_a_repeat_joins_it(env, song, monkeypatch):
-    monkeypatch.setenv("FAKE_WHISPER_SLEEP", "30")
+def test_a_running_transcription_cancels_and_a_repeat_joins_it(env, song, busy_whisper):
     c = _client(env)
     body = {"path": str(song), "mode": "file"}
     first = c.post("/api/items/transcribe", json=body).json()["job_id"]
     assert c.post("/api/items/transcribe", json=body).json() == {"job_id": first,
                                                                  "existing": True}
-    deadline = time.monotonic() + 20
-    while c.get(f"/api/jobs/{first}").json()["status"] != "running":
-        assert time.monotonic() < deadline
-        time.sleep(0.05)
+    _wait(c, first, until=("running",))
     # The file's page finds the job from the server (another tab, a reload), not only
     # from the page that started it.
     info = c.get("/api/items", params={"path": str(song)}).json()["transcript"]
     assert info["job"] == first
     assert c.get("/api/items/transcript", params={"path": str(song)}).json()["job"] == first
     assert c.delete(f"/api/jobs/{first}").json() == {"cancelling": first}
-    assert _wait(c, first, timeout=20)["status"] == "cancelled"
+    assert _wait(c, first)["status"] == "cancelled"
     assert "job" not in c.get("/api/items", params={"path": str(song)}).json()["transcript"]
     assert any(j["id"] == first for j in c.get("/api/jobs").json()["jobs"])
 
@@ -305,16 +315,12 @@ def test_ranges_past_any_file_and_models_the_server_lacks(env):
 
 
 @needs_ffmpeg
-def test_shutdown_stops_a_running_transcription(env, song, monkeypatch):
+def test_shutdown_stops_a_running_transcription(env, song, busy_whisper):
     # whisper-cli runs in its own session: exit used to wait out every queued run (BE-3).
-    monkeypatch.setenv("FAKE_WHISPER_SLEEP", "30")
     with _client(env) as c:
         job = c.post("/api/items/transcribe", json={"path": str(song), "mode": "file"}).json()
-        deadline = time.monotonic() + 20
-        while c.get(f"/api/jobs/{job['job_id']}").json()["status"] != "running":
-            assert time.monotonic() < deadline
-            time.sleep(0.05)
-    assert _wait(c, job["job_id"], timeout=10)["status"] == "cancelled"
+        _wait(c, job["job_id"], until=("running",))
+    assert _wait(c, job["job_id"])["status"] == "cancelled"
 
 
 def test_folder_job_skips_a_file_it_cannot_tell_has_subtitles(env, monkeypatch):

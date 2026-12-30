@@ -20,6 +20,8 @@ from pathlib import Path
 import pytest
 from fastapi.testclient import TestClient
 
+from test_transcribe_api import PATIENCE, _wait, busy_whisper  # noqa: F401
+
 from quipclipper import cli
 from quipclipper.client import Response
 from quipclipper_web import app as web
@@ -30,12 +32,14 @@ from quipclipper_web.config import Settings
 needs_ffmpeg = pytest.mark.skipif(shutil.which("ffmpeg") is None, reason="needs ffmpeg")
 
 # Hears "Hailing frequencies open." 0.5-1.5 s into whatever it is given, with tokens, and a
-# "[Music]" it should drop. FAKE_WHISPER_SLEEP makes it slow, to cancel it.
+# "[Music]" it should drop. It takes until the FAKE_WHISPER_HOLD file is gone
+# (``busy_whisper``), to cancel it.
 FAKE_WHISPER = textwrap.dedent('''\
     #!{python}
     import json, os, sys, time
     a = sys.argv[1:]
-    time.sleep(float(os.environ.get("FAKE_WHISPER_SLEEP") or 0))
+    while os.path.exists(os.environ.get("FAKE_WHISPER_HOLD", "")):
+        time.sleep(0.05)
     t = lambda s, f, e: {{"text": s, "offsets": {{"from": f, "to": e}}}}
     segs = [{{"offsets": {{"from": 500, "to": 1500}}, "text": " Hailing frequencies open.",
               "tokens": [t(" Hail", 500, 700), t("ing", 700, 900),
@@ -94,20 +98,9 @@ def _uploads(env: dict) -> list[str]:
     return sorted(p.name for p in d.iterdir()) if d.exists() else []
 
 
-def _wait(c: TestClient, job_id: str, *, until=("done", "failed", "cancelled"),
-          timeout: float = 60) -> dict:
-    deadline = time.monotonic() + timeout
-    while True:
-        job = c.get(f"/api/jobs/{job_id}").json()
-        if job["status"] in until:
-            return job
-        assert time.monotonic() < deadline, f"job {job_id} still {job['status']}"
-        time.sleep(0.05)
-
-
-def _wait_gone(env: dict, timeout: float = 10) -> None:
+def _wait_gone(env: dict) -> None:
     """The job's cleanup runs on its worker just after the job says it's over."""
-    deadline = time.monotonic() + timeout
+    deadline = time.monotonic() + PATIENCE
     while _uploads(env):
         assert time.monotonic() < deadline, _uploads(env)
         time.sleep(0.05)
@@ -229,21 +222,20 @@ def test_too_long_is_413(env):
 
 
 @needs_ffmpeg
-def test_cancel_a_running_upload_removes_its_files(env, monkeypatch):
-    monkeypatch.setenv("FAKE_WHISPER_SLEEP", "30")
+def test_cancel_a_running_upload_removes_its_files(env, busy_whisper):  # noqa: F811
     c = _client(env)
     job_id = c.post("/api/transcribe", content=wav_bytes(1.0)).json()["job_id"]
     _wait(c, job_id, until=("running",))
     assert len(_uploads(env)) == 1
     assert c.delete(f"/api/jobs/{job_id}").json() == {"cancelling": job_id}
-    assert _wait(c, job_id, timeout=20)["status"] == "cancelled"
+    assert _wait(c, job_id)["status"] == "cancelled"
     _wait_gone(env)
 
 
 @needs_ffmpeg
-def test_queued_upload_cancelled_before_it_starts_and_the_cap_on_waiting_ones(env, monkeypatch):
+def test_queued_upload_cancelled_before_it_starts_and_the_cap_on_waiting_ones(
+        env, busy_whisper, monkeypatch):  # noqa: F811
     monkeypatch.setattr(web, "UPLOADS_MAX", 2)
-    monkeypatch.setenv("FAKE_WHISPER_SLEEP", "30")
     c = _client(env)
     first = c.post("/api/transcribe", content=wav_bytes(1.0)).json()["job_id"]
     _wait(c, first, until=("running",))
@@ -255,7 +247,7 @@ def test_queued_upload_cancelled_before_it_starts_and_the_cap_on_waiting_ones(en
     assert c.delete(f"/api/jobs/{second}").json() == {"cancelled": second}
     assert len(_uploads(env)) == 1  # removed at once: it never ran
     c.delete(f"/api/jobs/{first}")
-    _wait(c, first, timeout=20)
+    _wait(c, first)
     _wait_gone(env)
 
 
@@ -297,8 +289,8 @@ def test_a_transcribe_scoped_app_sees_only_its_own_jobs(env):
     _wait(c, person)
 
 
-def _wait_as(c, job_id, headers, timeout=60):
-    deadline = time.monotonic() + timeout
+def _wait_as(c, job_id, headers):
+    deadline = time.monotonic() + PATIENCE
     while True:
         job = c.get(f"/api/jobs/{job_id}", headers=headers).json()
         if job["status"] in ("done", "failed", "cancelled"):

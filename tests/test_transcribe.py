@@ -14,7 +14,6 @@ from pathlib import Path
 import pytest
 
 from quipclipper import transcribe as tr
-from quipclipper.idle import lower_priority
 from quipclipper.models import Cue, Match
 from quipclipper.search import search
 from quipclipper.subtitles import find_sidecar, is_machine_sidecar, load_subtitles
@@ -351,6 +350,7 @@ def test_config_from_env_caps_threads_and_names_models():
     assert tr.WhisperConfig.from_env({}).threads == 2
 
 
+@pytest.mark.real_idle
 def test_whisper_argv_and_idle_wrapper():
     cfg = tr.WhisperConfig(binary="whisper-cli", models={"small.en": "/m.bin"}, threads=9,
                            vad_model="/vad.bin")
@@ -389,29 +389,12 @@ def test_extract_lands_on_the_second_asked_for(tmp_path):
     assert abs(first - 1.0) < 0.05, out
 
 
-@pytest.mark.skipif(not hasattr(os, "SCHED_IDLE"), reason="Linux scheduling only")
-def test_idle_launcher_sets_idle_scheduling():
-    out = subprocess.run(
-        [sys.executable, "-m", "quipclipper.idle", sys.executable, "-c",
-         "import os; print(os.sched_getscheduler(0) == os.SCHED_IDLE, os.nice(0))"],
-        capture_output=True, text=True, env={**os.environ, "PYTHONPATH": os.pathsep.join(sys.path)},
-        check=True)
-    assert out.stdout.split() == ["True", "19"]
-
-
 def test_idle_env_carries_the_import_path(monkeypatch):
     monkeypatch.delenv("PYTHONPATH", raising=False)
     env = tr.idle_env()
     out = subprocess.run(tr.idle_argv([sys.executable, "-c", "import quipclipper.transcribe"]),
                          env=env, capture_output=True, text=True)
     assert out.returncode == 0, out.stderr
-
-
-def test_lower_priority_reports_what_it_did():
-    code = "from quipclipper.idle import lower_priority; print(','.join(lower_priority()))"
-    out = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True,
-                         env={**os.environ, "PYTHONPATH": os.pathsep.join(sys.path)}, check=True)
-    assert "nice19" in out.stdout
 
 
 # --- a whole run with a fake whisper-cli ----------------------------------------------------
@@ -428,7 +411,8 @@ FAKE_WHISPER = textwrap.dedent('''\
     log = os.environ.get("FAKE_WHISPER_LOG")
     if log:
         with open(log, "a") as fh:
-            fh.write(json.dumps({{"argv": a, "secs": secs, "rate": rate, "nice": os.nice(0)}}) + "\\n")
+            fh.write(json.dumps({{"argv": a, "secs": secs, "rate": rate,
+                                 "idle": os.environ.get("QC_TEST_IDLE")}}) + "\\n")
     segs = [{{"offsets": {{"from": 2500, "to": 4000}}, "text": " ♪ Driving way too fast ♪"}},
             {{"offsets": {{"from": 4000, "to": 5000}}, "text": " [Music]"}}]
     json.dump({{"transcription": segs}}, open(out + ".json", "w"))
@@ -473,7 +457,7 @@ def test_run_transcribes_in_chunks_and_saves_each(tmp_path, fake_whisper, monkey
     assert len(calls) == 2
     assert all(c["rate"] == 16000 for c in calls)
     assert all(c["argv"][c["argv"].index("-t") + 1] == "2" for c in calls)
-    assert all(c["nice"] == 19 for c in calls)  # whisper ran at idle priority
+    assert all(c["idle"] for c in calls)  # whisper was started through the idle launcher
     # Chunk 1 decodes from 0 (1 s - 2 s of context, floored at 0): its line lands at 2.5 s;
     # chunk 2 decodes from 3 s: its line, at 3 + 2.5 = 5.5 s, is inside 5-9 and stays.
     assert [(c.start, c.text) for c in t.cues] == [(2.5, "♪ Driving way too fast ♪"),
@@ -581,7 +565,7 @@ def test_run_kills_the_child_when_the_caller_stops_waiting(tmp_path):
     pidfile = tmp_path / "pid"
     child = [sys.executable, "-c",
              f"import os, time; open({str(pidfile)!r}, 'w').write(str(os.getpid())); "
-             "time.sleep(60)"]
+             "time.sleep(3600)"]
 
     def interrupt():
         if pidfile.exists() and pidfile.read_text():
@@ -589,7 +573,7 @@ def test_run_kills_the_child_when_the_caller_stops_waiting(tmp_path):
         return False
 
     with pytest.raises(KeyboardInterrupt):
-        tr._run(child, cancelled=interrupt, timeout=30)
+        tr._run(child, cancelled=interrupt, timeout=600)
     with pytest.raises(ProcessLookupError):
         os.kill(int(pidfile.read_text()), 0)
 
@@ -599,7 +583,7 @@ def test_run_does_not_import_from_the_callers_directory(tmp_path, monkeypatch):
     (tmp_path / "platform.py").write_text(
         f"open({str(tmp_path / 'pwned')!r}, 'w').write('x')\nfrom os import *\n")
     monkeypatch.chdir(tmp_path)
-    tr._run([sys.executable, "-c", "pass"], cancelled=None, timeout=30)
+    tr._run([sys.executable, "-c", "pass"], cancelled=None, timeout=600)
     assert not (tmp_path / "pwned").exists()
 
 

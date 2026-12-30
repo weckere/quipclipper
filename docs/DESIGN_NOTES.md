@@ -774,6 +774,23 @@ construction and ranking*, not the act of running a subprocess. So:
 This keeps the test suite fast and media-free while still having confidence the
 real pipeline works.
 
+**Tests and idle priority.** The suites run on busy machines (the Nix build is part of a
+deploy), so no result may depend on how fast something ran. Transcription and the index run
+ffmpeg, ffprobe and whisper-cli at idle priority (`quipclipper.idle`), where a process gets
+next to no CPU while anything else wants it: on a loaded machine a test that waited 60 s for
+a one-second fake transcription failed. So an autouse fixture in each `conftest.py` puts a
+stand-in in place of the launcher: the same interpreter, import path, folder and `exec`, but
+it leaves the priority alone and sets `QC_TEST_IDLE`, which a fake can record to show it was
+started through the launcher. The launcher itself is tested in `tests/test_idle_subprocess.py`
+under the `real_idle` marker, by reading the child's priority from outside: nothing waits for
+an idle process to get anything done. Waits are on the thing itself; their time limit is
+minutes long and only ends a hang. A fake that must still be running when the test looks is
+held until the test lets it go, not slowed by a number of seconds.
+
+*Alternative considered:* a switch in the launcher (an environment variable) that turns the
+lowering off. Rejected: on a server, one stray variable would let whisper take the CPU that
+playback needs.
+
 ---
 
 ## 17. Experimental: audio-only sources and EPUB3 media overlays

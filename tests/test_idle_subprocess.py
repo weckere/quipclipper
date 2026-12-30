@@ -5,27 +5,30 @@ from __future__ import annotations
 
 import os
 import stat
+import subprocess
 import sys
 import textwrap
 import threading
-import time
 from pathlib import Path
 
 import pytest
 
-from quipclipper import idle, subtitles
+from quipclipper import idle, subtitles, transcribe
 from quipclipper.subtitles import Cancelled, at_idle_priority, list_embedded_tracks
 
-# Records the priority it runs at, then answers like `ffprobe -of json` with no streams.
+PATIENCE = 600  # seconds before a wait gives up on a hang; no test's outcome depends on it
+
+# Records its pid and the priority it runs at, then answers like `ffprobe -of json` with no
+# streams, or with FAKE_PROBE_HANG never does.
 FAKE_PROBE = textwrap.dedent('''\
     #!{python}
     import json, os, sys, time
-    rec = {{"nice": os.nice(0)}}
-    if hasattr(os, "sched_getscheduler"):
-        rec["sched_idle"] = os.sched_getscheduler(0) == os.SCHED_IDLE
+    rec = {{"pid": os.getpid(), "nice": os.nice(0),
+           "idle": os.environ.get("QC_TEST_IDLE")}}
     with open(os.environ["FAKE_PROBE_OUT"], "a") as f:
         f.write(json.dumps(rec) + "\\n")
-    time.sleep(float(os.environ.get("FAKE_PROBE_SLEEP") or 0))
+    if os.environ.get("FAKE_PROBE_HANG"):
+        time.sleep(3600)
     print(json.dumps({{"streams": []}}))
 ''')
 
@@ -40,6 +43,7 @@ def fake_probe(tmp_path: Path, monkeypatch) -> Path:
     out = tmp_path / "probes.jsonl"
     monkeypatch.setenv("PATH", f"{bin_dir}{os.pathsep}{os.environ['PATH']}")
     monkeypatch.setenv("FAKE_PROBE_OUT", str(out))
+    monkeypatch.setattr(subtitles, "_PROBE_TIMEOUT", PATIENCE)
     return out
 
 
@@ -52,20 +56,91 @@ def test_outside_the_context_a_probe_runs_at_normal_priority(fake_probe, tmp_pat
     video = tmp_path / "film.mkv"
     video.write_bytes(b"")
     assert list_embedded_tracks(video) == []
-    assert _records(fake_probe)[0]["nice"] == os.nice(0)
+    rec = _records(fake_probe)[0]
+    assert rec["nice"] == os.nice(0) and not rec["idle"]  # not through the launcher at all
 
 
-def test_inside_the_context_a_probe_runs_at_idle_priority(fake_probe, tmp_path):
+def _is_idle(pid: int) -> bool:
+    """Whether process ``pid`` runs at idle priority, read from outside: once it does, it may
+    not get the CPU to say so for minutes. (macOS shows its background policy only to the
+    process itself: test_lower_priority_takes_every_step.)"""
+    if os.getpriority(os.PRIO_PROCESS, pid) != 19:
+        return False
+    return not hasattr(os, "SCHED_IDLE") or os.sched_getscheduler(pid) == os.SCHED_IDLE
+
+
+class Look:
+    """A ``cancelled`` check that stops the child (a fake probe that hangs) as soon as it is
+    seen at idle priority, or is running without being there. So nothing waits for an idle
+    process to get anything done."""
+
+    def __init__(self, monkeypatch, out: Path) -> None:
+        self.idle = False
+        self.out = out
+        self.children = started = []
+        monkeypatch.setenv("FAKE_PROBE_HANG", "1")
+
+        class Popen(subprocess.Popen):
+            def __init__(self, *a, **kw):
+                super().__init__(*a, **kw)
+                started.append(self)
+
+        monkeypatch.setattr(subprocess, "Popen", Popen)
+
+    def __call__(self) -> bool:
+        running = self.out.exists()  # asked first: the launcher lowers, then runs it
+        self.idle = _is_idle(self.children[0].pid)
+        return self.idle or running
+
+
+@pytest.mark.real_idle
+def test_inside_the_context_a_probe_runs_at_idle_priority(fake_probe, tmp_path, monkeypatch):
+    video = tmp_path / "film.mkv"
+    video.write_bytes(b"")
+    look = Look(monkeypatch, fake_probe)
+    with pytest.raises(Cancelled), at_idle_priority(look):
+        list_embedded_tracks(video)
+    assert look.idle
+
+
+@pytest.mark.real_idle
+def test_transcription_runs_its_commands_at_idle_priority(fake_probe, monkeypatch):
+    look = Look(monkeypatch, fake_probe)
+    with pytest.raises(transcribe.Cancelled):
+        transcribe._run(["ffprobe"], cancelled=look, timeout=PATIENCE)
+    assert look.idle
+    assert look.children[0].args == [sys.executable, "-m", "quipclipper.idle", "ffprobe"]
+
+
+def test_lower_priority_takes_every_step(monkeypatch):
+    # Recorded, not done: a process can't raise its priority again.
+    asked = []
+    monkeypatch.setattr(os, "nice", lambda by: asked.append(("nice", by)) or 0)
+    monkeypatch.setattr(idle, "_ioprio_idle", lambda: asked.append("io") or True)
+    want, done = [("nice", 0), ("nice", 19)], ["nice19"]
+    if hasattr(os, "SCHED_IDLE"):
+        monkeypatch.setattr(os, "sched_setscheduler", lambda *a: asked.append(a[:2]))
+        want.append((0, os.SCHED_IDLE))
+        done.append("sched_idle")
+    if hasattr(os, "PRIO_DARWIN_BG"):
+        monkeypatch.setattr(os, "setpriority", lambda *a: asked.append(a))
+        want.append((os.PRIO_DARWIN_PROCESS, 0, os.PRIO_DARWIN_BG))
+        done.append("darwin_bg")
+    assert idle.lower_priority() == [*done, "io_idle"]
+    assert asked == [*want, "io"]
+
+
+def test_children_of_other_tests_run_at_normal_priority(fake_probe, tmp_path):
+    """conftest.py: only the tests marked real_idle depend on what an idle child gets."""
     video = tmp_path / "film.mkv"
     video.write_bytes(b"")
     with at_idle_priority():
         assert list_embedded_tracks(video) == []
     rec = _records(fake_probe)[0]
-    assert rec["nice"] == 19
-    if sys.platform.startswith("linux"):
-        assert rec["sched_idle"] is True
+    assert rec["idle"] and rec["nice"] == os.nice(0)
 
 
+@pytest.mark.real_idle
 def test_the_idle_wrapper_carries_the_command(monkeypatch, tmp_path):
     seen = {}
 
@@ -98,18 +173,22 @@ def test_the_context_is_per_thread(fake_probe, tmp_path):
         t = threading.Thread(target=list_embedded_tracks, args=(video,))
         t.start()
         t.join()
-    assert _records(fake_probe)[0]["nice"] == os.nice(0)
+    rec = _records(fake_probe)[0]
+    assert rec["nice"] == os.nice(0) and not rec["idle"]  # not through the launcher at all
 
 
 def test_a_cancel_kills_the_probe_in_flight(fake_probe, tmp_path, monkeypatch):
-    monkeypatch.setenv("FAKE_PROBE_SLEEP", "30")
+    monkeypatch.setenv("FAKE_PROBE_HANG", "1")
     video = tmp_path / "film.mkv"
     video.write_bytes(b"")
-    stop = time.monotonic() + 0.8
-    t0 = time.monotonic()
-    with pytest.raises(Cancelled), at_idle_priority(lambda: time.monotonic() > stop):
+
+    def running() -> bool:
+        return fake_probe.exists() and fake_probe.read_text().endswith("\n")
+
+    with pytest.raises(Cancelled), at_idle_priority(running):
         list_embedded_tracks(video)
-    assert time.monotonic() - t0 < 10
+    with pytest.raises(ProcessLookupError):
+        os.kill(_records(fake_probe)[0]["pid"], 0)
 
 
 def test_cancelled_is_not_a_runtime_error():

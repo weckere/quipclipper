@@ -23,6 +23,10 @@ losslessly: an engine + CLI (`src/quipclipper/`), a FastAPI web app (`web/backen
   tests in `web/backend` fail until it has one.
 - **Tests must be deterministic** (no timing, no unseeded randomness): the Nix build runs the
   whole suite on a busy machine. Web tests that need `web/frontend` skip when it is absent.
+  Wait for the thing itself (a job's status, an event, a file); a time limit is only there to
+  end a hang, minutes long, and never decides a result. What the app runs at idle priority
+  runs at normal priority in tests (both `conftest.py`s): see docs/DESIGN_NOTES.md, "Tests and
+  idle priority".
 
 ## Done means
 

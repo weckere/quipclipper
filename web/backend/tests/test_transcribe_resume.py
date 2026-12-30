@@ -17,8 +17,7 @@ from quipclipper.models import Cue
 from quipclipper_web import stt_requests
 
 env = api.env
-_client, _wait = api._client, api._wait
-PATIENCE = 120  # seconds before a wait on a condition gives up; nothing takes that long
+_client, _wait, PATIENCE = api._client, api._wait, api.PATIENCE
 
 
 @contextlib.contextmanager
