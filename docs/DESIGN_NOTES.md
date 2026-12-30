@@ -1019,8 +1019,10 @@ ahead and every cut kept on disk under the state dir:
   first cut writes the one `init.mp4`.
 - *Seeks.* The whole playlist is there from the start, so the frontend seeks anywhere at
   once (`seekPlayer` in `app.js`), with no waiting for a transcode to get there. Only a seek
-  made before the element has metadata needs care: it can be lost or overwritten as the
-  stream attaches, so it is made again on `loadedmetadata`.
+  made early needs care. Before the element has metadata it can be lost or overwritten as the
+  stream attaches, so it is made again on `loadedmetadata`. Before hls.js itself has loaded
+  there is no stream yet, so the last such seek is where the stream (or the pipe, if hls.js
+  can't be loaded) starts, ahead of the link's `t=`.
 - *Why fMP4,* not MPEG-TS like the start links: Safari plays HEVC over HLS only in fMP4.
 
 Measured on the production server against a real library (2026-11-27): the line's segment is ready

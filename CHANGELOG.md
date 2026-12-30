@@ -71,6 +71,10 @@ Every commit on `dev` that changes behaviour adds a line under **Unreleased**;
   up to a second, and it wins over the time of the link that opened the file. The code that
   held seeks until a growing transcode reached them is gone: since 0.12.0 the player gets
   the whole file's playlist at once.
+- **A line clicked in the first moment of a converted file's page is played.** Until the
+  player library (hls.js) had loaded, a click lost to the time of the link that opened the
+  file, or to nothing at all when another file was open before, and was dropped when the
+  library couldn't be loaded. The last line clicked is now where the file starts.
 
 ### LineFinder (M27)
 

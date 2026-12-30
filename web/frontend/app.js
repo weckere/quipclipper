@@ -128,6 +128,7 @@ function destroyYtEmbed() {
 // never opens a transcoded item.
 let hls = null;           // the active Hls instance, if any
 let hlsLibPromise = null; // one-time hls.js loader
+let hlsWait = null;       // {at, autoplay}: where a stream waiting for hls.js will start
 
 /** True when the element claims it plays HLS without hls.js (Safari, iOS).
  *
@@ -156,6 +157,7 @@ function loadHlsLib() {
 }
 
 function destroyHls() {
+  hlsWait = null;
   if (hls) {
     try { hls.destroy(); } catch { /* already gone */ }
     hls = null;
@@ -170,11 +172,15 @@ function hlsStart(at) {
 
 /** Seek the element to `t` (and play, if asked). Before it has metadata (an HLS stream still
  *  attaching, a cold transcode) a seek can be lost, or overwritten as the source loads, so it
- *  is made again once it has it. */
+ *  is made again once it has it. While hls.js itself is loading there is no source yet (or
+ *  still the last item's): the stream then starts at the last seek made. */
 function seekPlayer(t, play) {
   const player = $("player");
   player.currentTime = t;
-  if (player.readyState < 1) {
+  if (hlsWait) {
+    hlsWait.at = t;
+    hlsWait.autoplay = play;
+  } else if (player.readyState < 1) {
     const item = currentItem;
     player.addEventListener("loadedmetadata", () => {
       if (currentItem === item) seekPlayer(t, play);
@@ -2252,7 +2258,7 @@ function seekTo(seconds) {
     return;
   }
   const player = $("player");
-  if (transcodeOffset > 0 || player.src.includes("/api/media/transcode")) {
+  if (!hlsWait && (transcodeOffset > 0 || player.src.includes("/api/media/transcode"))) {
     // For transcoded streams, request a new segment from the server
     player.dispatchEvent(new CustomEvent("transcode-seek", { detail: seconds }));
     player.play().catch(() => {});
@@ -2561,18 +2567,23 @@ async function openItem(path, name, opts) {
       hlsStart(at);
   }
 
-  /** Point the element at an HLS playlist, optionally seeking once it loads.
+  /** Point the element at the HLS playlist of the current streams, starting at `at`, or at
+   *  the last seek made before hls.js has loaded (hlsWait).
    *  Falls back to the transcode pipe if hls.js is needed but unavailable. */
-  function startHls(url, at, autoplay) {
-    const applySeek = () => {
-      if (at) seekPlayer(at, autoplay);
-      else if (autoplay) player.play().catch(() => {});
-    };
+  function startHls(at, autoplay) {
     destroyHls();
+    const wait = hlsWait = { at, autoplay };
     // hls.js first, native second — see hlsNative() for why the reverse order
     // silently breaks Chrome.
     loadHlsLib().then(() => {
-      if (signal.aborted) return;  // superseded while the library loaded
+      if (hlsWait !== wait) return;  // superseded while the library loaded
+      hlsWait = null;
+      ({ at, autoplay } = wait);
+      const url = hlsDesktopUrl(at);
+      const applySeek = () => {
+        if (at) seekPlayer(at, autoplay);
+        else if (autoplay) player.play().catch(() => {});
+      };
       if (window.Hls && window.Hls.isSupported()) {
         // No hls.js text-track controllers: our playlists carry no subtitles,
         // and they clear the cues of EVERY labelled text track on attach,
@@ -2605,30 +2616,32 @@ async function openItem(path, name, opts) {
         player.addEventListener("loadedmetadata", applySeek, { once: true, signal });
         return;
       }
-      fallbackToPipe(at);
+      fallbackToPipe(at, autoplay);
     }).catch(() => {
-      if (!signal.aborted) fallbackToPipe(at);
+      if (signal.aborted || (hlsWait && hlsWait !== wait)) return;
+      fallbackToPipe(wait.at, wait.autoplay);
     });
   }
 
   /** Last resort when HLS can't run: the original unseekable pipe, with the
    *  custom seek bar it needs. */
-  function fallbackToPipe(at) {
+  function fallbackToPipe(at, autoplay) {
     destroyHls();
     isTranscoding = true;
     seekBar.hidden = false;
     seekHint.hidden = false;
     seekDurLabel.textContent = formatTime(probedDuration);
-    loadTranscode(at || 0);
+    loadTranscode(at || 0, autoplay);
   }
 
   // Switching audio stream / channel subset re-encodes; reload at the same
   // position with the new params (a new HLS playlist, or a new pipe segment).
   function reloadStreams() {
-    const pos = isTranscoding ? (player.currentTime + transcodeOffset) : player.currentTime;
+    const pos = isTranscoding ? (player.currentTime + transcodeOffset)
+      : hlsWait ? hlsWait.at : player.currentTime;
     const wasPlaying = !player.paused;
     if (useHls && !isTranscoding) {
-      startHls(hlsDesktopUrl(pos), pos || 0, wasPlaying);
+      startHls(pos || 0, wasPlaying);
       return;
     }
     isTranscoding = true;
@@ -2845,7 +2858,7 @@ async function openItem(path, name, opts) {
     seekHint.hidden = true;
     transcodeOffset = 0;
     player.preload = "metadata";
-    startHls(hlsDesktopUrl(seekTarget), seekTarget, false);
+    startHls(seekTarget, false);
   } else if (needsTranscode) {
     seekBar.hidden = false;
     seekHint.hidden = false;
