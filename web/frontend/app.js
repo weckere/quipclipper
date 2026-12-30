@@ -1021,7 +1021,7 @@ async function dialogueSearch(query, folders) {
         showPlayOn(playOn, !!appConfig.jellyfin, playOnSetUp());
         playOn.onclick = (e) => {
           e.stopPropagation();
-          openPlayOn(e.currentTarget, hit.path, playOnAt(hit.start), hit.text, !!appConfig.jellyfin);
+          openPlayOn(e.currentTarget, hit.path, playOnAt(hit.start), hit.text, !!appConfig.jellyfin, hit);
         };
       }
       li.querySelector(".hit-ls").onclick = (e) => { e.stopPropagation(); sendHitToLeadStinger(hit, e.currentTarget, statusEl); };
@@ -2412,6 +2412,7 @@ async function openItem(path, name, opts) {
   currentJellyfin = appConfig.jellyfin && info.jellyfin && info.jellyfin.id ? info.jellyfin : null;
   // Play on… (M22, M27): a Jellyfin client that knows this file, or a play target.
   currentItem.playOnFile = !info.is_youtube && playOnFile(path);
+  currentItem.subTracks = info.subtitle_tracks || [];
   showPlayOn($("play-on-btn"), !!currentJellyfin, playOnHere());
 
   const player = $("player");
@@ -3551,7 +3552,7 @@ async function doSearch(query, { focus = true } = {}) {
       showPlayOn(li.querySelector(".result-play-on"), !!currentJellyfin, playOnHere());
       li.querySelector(".result-play-on").onclick = (e) => {
         e.stopPropagation();
-        openPlayOn(e.currentTarget, item.path, playOnAt(m.start), m.text, !!currentJellyfin);
+        openPlayOn(e.currentTarget, item.path, playOnAt(m.start), m.text, !!currentJellyfin, m, item.subTracks);
       };
     }
     makeActivatable(li, "Select this line and play it; ▶ and Loop selection then play just this line");
@@ -6949,10 +6950,14 @@ async function jumpToNowPlaying() {
 // the Apple TV's absence isn't a mystery. Playback starts PLAY_LEAD_IN before the line, or
 // at the selection's in point when Before pads it further, so the TV, which takes a moment
 // to start, doesn't clip the first word.
+//
+// Both sends also name the subtitles to turn on, the ones the line was found in: `track`
+// (the hit's s:N) and `subtitles` (their language), as jellyfin.play and play.send take
+// them with --track and --subtitles (playOnSubs).
 
 const PLAY_LEAD_IN = 1;  // seconds
 let currentJellyfin = null;  // what Jellyfin knows about the open file, when it does
-let playOnTarget = null;  // {btn, path, at}
+let playOnTarget = null;  // {btn, path, at, subs}
 
 /** A file Play on… can play: not a book part or a YouTube item. */
 const playOnFile = (path) => !String(path).includes("#seg=") && !String(path).startsWith("yt:");
@@ -6987,6 +6992,43 @@ const playTargetName = (t) => `${t.name} on ${t.host}` + (t.player ? ` · ${t.pl
 const playOnAt = (start, before = 0) => Math.max(0, start - Math.max(PLAY_LEAD_IN, before));
 const playOnName = (s) => (s.device || "Unnamed device") + (s.client ? ` (${s.client})` : "");
 
+/** A language to ask for subtitles in: a tag's two or three letters ("pt-BR" is "pt"), or
+ * "" when it says none. A signed link, which a TV app plays from, takes no longer code. */
+function playOnLang(tag) {
+  const m = /^[a-z]{2,3}(?=$|-)/i.exec(tag || "");
+  return m && m[0].toLowerCase() !== "und" ? m[0].toLowerCase() : "";
+}
+/** The language in a sidecar's name, or "": "Film.hi.en.srt" beside "Film.mkv" is "en" (read
+ * as the server reads it, _sidecar_tags in subtitles.py: hi is a flag beside another code). */
+function sidecarLang(path, sidecar) {
+  const stem = path.slice(path.lastIndexOf("/") + 1).replace(/\.[^.]*$/, "").toLowerCase();
+  const name = String(sidecar || "").toLowerCase();
+  if (!name.startsWith(stem + ".")) return "";
+  const codes = name.slice(stem.length + 1).split(".").slice(0, -1)
+    .filter((t) => /^[a-z]{2,3}$/.test(t) && t !== "sdh" && t !== "cc");
+  return playOnLang(codes.find((t) => t !== "hi") || codes[0]);
+}
+
+/** The subtitles to turn on with a line: {subtitles, track}, {subtitles}, or {} for none.
+ * `line` says where it was found (a search hit: source, track, sidecar). Its language is the
+ * track's (from `tracks`, else asked of the file) or the one in the sidecar's name; else the
+ * server's first subtitle language, which the search read too. A machine line is in no
+ * subtitles of the file, so it leaves the player's own choice alone. Never rejects. */
+async function playOnSubs(path, line, tracks) {
+  if (!line || line.source === "machine" || line.machine) return {};
+  const usual = playOnLang((appConfig.subtitle_langs || ["en"])[0]);
+  if (line.source !== "embedded") {
+    const lang = (line.source === "sidecar" && sidecarLang(path, line.sidecar)) || usual;
+    return lang ? { subtitles: lang } : {};
+  }
+  if (!tracks) {
+    try { tracks = (await getJSON("/api/items" + qp(path))).subtitle_tracks; } catch {}
+  }
+  const found = (tracks || []).find((t) => t.index === line.track);
+  const lang = playOnLang(found && found.language) || usual;
+  return lang ? { subtitles: lang, track: line.track } : {};
+}
+
 function closePlayOn(restore) {
   const pop = $("play-on-pop");
   if (pop.hidden || !playOnTarget) return;
@@ -7004,13 +7046,14 @@ function placePlayOn(pop, btn) {
 }
 
 /** Open Play on… beside `btn` for `path`, starting at `at` seconds (a second click closes).
- * `jf`: also list Jellyfin's clients (Jellyfin is set up and knows the file). */
-async function openPlayOn(btn, path, at, what, jf) {
+ * `jf`: also list Jellyfin's clients (Jellyfin is set up and knows the file). `line` and
+ * `tracks`: where the line was found, for its subtitles (playOnSubs). */
+async function openPlayOn(btn, path, at, what, jf, line, tracks) {
   const pop = $("play-on-pop");
   if (!pop.hidden && playOnTarget && playOnTarget.btn === btn) { closePlayOn(true); return; }
   closePlayOn();
   toggleScopeMenu(false); toggleJobs(false); toggleSettings(false);
-  const target = playOnTarget = { btn, path, at };
+  const target = playOnTarget = { btn, path, at, subs: playOnSubs(path, line, tracks) };
   $("play-on-heading").textContent = `Play on… from ${formatTimeWhole(at)}`;
   $("play-on-heading").title = what ? `From a second before “${what}”` : "";
   $("play-on-list").innerHTML = "";
@@ -7080,7 +7123,7 @@ async function playOnDevice(t, target) {
   status.textContent = `Sending it to ${playTargetName(t)}…`;
   try {
     const r = await postJSON(`/api/play/targets/${encodeURIComponent(t.id)}`,
-      { path: target.path, at: target.at });
+      { path: target.path, at: target.at, ...await target.subs });
     if (playOnTarget !== target) return;
     const res = r.result;
     const msg = !res ? `Sent to ${t.name} on ${t.host}; it hasn't said whether it plays.`
@@ -7099,11 +7142,16 @@ async function playOnSession(s, target) {
   status.hidden = false;
   status.textContent = `Starting it on ${playOnName(s)}…`;
   try {
-    const r = await postJSON("/api/jellyfin/play", { session: s.id, path: target.path, at: target.at });
+    const subs = await target.subs;
+    // The answer comes once the client shows the subtitles, seconds after it plays.
+    if (subs.subtitles && playOnTarget === target) status.textContent = `Starting it on ${playOnName(s)}, then its subtitles…`;
+    const r = await postJSON("/api/jellyfin/play", { session: s.id, path: target.path, at: target.at, ...subs });
     if (playOnTarget !== target) return;
     const msg = `${r.command === "seek" ? "Moved" : "Playing on"} ${r.device || playOnName(s)}` +
-      `${r.command === "seek" ? " to" : " from"} ${formatTimeWhole(r.at)}`;
-    status.textContent = msg + ".";
+      `${r.command === "seek" ? " to" : " from"} ${formatTimeWhole(r.at)}.` +
+      (!r.subtitles ? "" : r.subtitles.set ? ` Subtitles on: ${r.subtitles.title || r.subtitles.language}.`
+        : ` Subtitles not set: ${r.subtitles.note}`);
+    status.textContent = msg;
     announce(msg);
   } catch (err) {
     if (playOnTarget !== target) return;
@@ -7115,9 +7163,12 @@ $("play-on-btn").onclick = (e) => {
   e.stopPropagation();
   if (!currentItem) return;
   const a = wfAnchor();
+  // The subtitles shown here: the track picked, or a sidecar (whose name isn't known).
+  const track = selectedSubTrack();
+  const shown = $("ss-subs").hidden ? null : track !== undefined ? { source: "embedded", track } : {};
   openPlayOn(e.currentTarget, currentItem.path,
     a ? playOnAt(a[0], clipPadBefore()) : Math.max(0, playerTime()), a ? selectionCue() : "",
-    !!currentJellyfin);
+    !!currentJellyfin, shown, currentItem.subTracks);
 };
 trapTab($("play-on-pop"));
 

@@ -31,6 +31,12 @@ Every commit on `dev` that changes behaviour adds a line under **Unreleased**;
   was; index such a file again to have it. The server works this out once, in the background
   after it starts, and keeps it, so a search with hundreds of hits doesn't wait for it, after
   a restart either.
+  was; index such a file again to have it.
+- **Play on… in the web app turns on the subtitles the line was found in**, on a Jellyfin
+  client and on a paired TV app: a match's own track or subtitle file, or the track picked
+  under Subtitles for a selection in the workspace. It sends `track` and `subtitles`, as
+  `jellyfin.play` and `play.send` do with `--track` and `--subtitles`, and says whether a
+  Jellyfin client turned them on. A line from a machine transcript changes nothing there.
 
 ### Changed
 

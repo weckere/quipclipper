@@ -1,4 +1,4 @@
-"""Play on… and TV apps that pair while the page is open (M27).
+"""Play on…: TV apps that pair while the page is open, and a line's subtitles (M27).
 
 The page read whether a play target is paired (``/api/config``'s ``play_targets``) once, at
 load, so an app paired later wasn't offered, or asked for, until a reload. There's no JS
@@ -61,3 +61,29 @@ def test_coming_back_to_the_tab_lists_the_apps_and_nothing_polls_for_them():
     assert re.search(r"if \(!document\.hidden\) \{[^}]*refreshClients\(\);", js)
     assert not re.search(r"set(?:Timeout|Interval)\((?:async )?(?:\(\) => )?\{?\s*(?:await )?"
                          r"(?:refreshClients|openPlayOn)", js)
+
+
+def test_every_play_on_says_where_the_line_was_found():
+    js = _js()
+    calls = re.findall(r"^ +openPlayOn\(e\.currentTarget,.*?\);$", js, re.M | re.S)
+    assert len(calls) == 3
+    row, match, selection = calls  # a search hit, a match in the workspace, its selection
+    assert row.endswith("!!appConfig.jellyfin, hit);")
+    assert match.endswith("!!currentJellyfin, m, item.subTracks);")
+    assert selection.endswith("!!currentJellyfin, shown, currentItem.subTracks);")
+
+
+@pytest.mark.parametrize("name, route", [("playOnDevice", "/api/play/targets/"),
+                                         ("playOnSession", "/api/jellyfin/play")])
+def test_both_sends_carry_the_lines_subtitles(name, route):
+    body = _function(name)
+    assert route in body and "await target.subs" in body
+    assert re.search(r"at: target\.at, \.\.\.(?:await target\.)?subs \}", body)
+
+
+def test_the_track_goes_with_a_language_and_a_machine_line_sends_neither():
+    body = _function("playOnSubs")
+    # `track` does nothing on Jellyfin without `subtitles`, so it never goes alone.
+    assert "return lang ? { subtitles: lang, track: line.track } : {};" in body
+    assert 'if (!line || line.source === "machine" || line.machine) return {};' in body
+    assert "appConfig.subtitle_langs" in body

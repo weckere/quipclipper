@@ -1250,7 +1250,20 @@ was chosen). Subtitles never fail the play. When they can't be set, `set` is fal
 The longest a play with subtitles takes is about 23 s. `note` is also set, with `set`
 true, when the `track` named wasn't in that language and the language's best one was
 used. A `subtitles` that isn't 2-8 letters or
-hyphens is a 422. The web UI's Play on… doesn't send it.
+hyphens is a 422.
+
+**What the web UI's Play on… sends**, here and to a play target, for a line found in:
+
+| The line's `source` | `track` | `subtitles` |
+|---|---|---|
+| `embedded` | the hit's | the track's language (`subtitle_tracks` in `GET /api/items`), else the server's first (`QC_SUBTITLE_LANGS`) |
+| `sidecar` | | the language in the file's name (`movie.de.srt`: `de`), else the server's first |
+| `machine` | | neither is sent: the line is in none of the file's subtitles, so the player's own choice stands |
+| none given | | the server's first |
+
+For the workspace's selection or playhead it is the track picked under **Subtitles** (or, for
+a sidecar, the server's first language), and nothing for a file without subtitles. The CLI
+sends what `--track` and `--subtitles` say.
 
 ### Titles and artwork (Jellyfin)
 | Method | Path | Purpose |
