@@ -551,6 +551,9 @@ def test_round_trip_hosted_sets(served, capsys, tmp_path):
     assert code == 0 and (dest / media_name).read_bytes() == b"fLaC-b"
     code, out = _run(transport, ["sets.download", sid, "--out-dir", str(dest)], capsys)
     assert code == 0 and zipfile.is_zipfile(dest / "Bridge.lsset"), out
+    code, out = _run(transport, ["sets.download", sid, "--linked", "--out-dir",
+                                 str(tmp_path / "linked")], capsys)
+    assert code == 0 and zipfile.is_zipfile(tmp_path / "linked" / "Bridge.lsset"), out
     code, out = _run(transport, ["sets.replace", sid, str(dest / "Bridge.lsset"),
                                  "--base-revision", "4"], capsys)
     assert code == 0 and _last_json(out)["sets"][0]["revision"] == 5, out

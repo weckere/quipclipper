@@ -417,6 +417,7 @@
                 <label class="checkbox-label" title="Plays silently, keeping its volume"><input id="pad-muted" type="checkbox" data-field="muted" data-action="sets.edit" /> Muted</label>
               </fieldset>
               <p class="muted set-help">Move: <button type="button" class="btn ghost pad-move" data-key="ArrowLeft" data-action="sets.edit" aria-label="Move left" title="Move the pad one slot left (Ctrl+←)">←</button><button type="button" class="btn ghost pad-move" data-key="ArrowUp" data-action="sets.edit" aria-label="Move up" title="Move the pad up a row (Ctrl+↑)">↑</button><button type="button" class="btn ghost pad-move" data-key="ArrowDown" data-action="sets.edit" aria-label="Move down" title="Move the pad down a row (Ctrl+↓)">↓</button><button type="button" class="btn ghost pad-move" data-key="ArrowRight" data-action="sets.edit" aria-label="Move right" title="Move the pad one slot right (Ctrl+→)">→</button></p>
+              <p id="pad-targets" class="muted set-help"></p>
               <p id="pad-kept" class="muted set-help"></p>
               <div class="pad-actions">
                 <label class="btn" title="Give this pad another audio file; its other settings stay">Replace clip…<input id="pad-replace" type="file" accept="audio/*,.flac,.wav,.aif,.aiff,.ogg,.mp3,.m4a" data-action="sets.add-media sets.edit" class="visually-hidden" /></label>

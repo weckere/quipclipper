@@ -413,7 +413,9 @@ search it, bookmark it, cut a clip from it), or tick several and re-cut them.
 each one's pads, size, when it last changed and its revision. **New set** makes an empty
 one and opens it; **Upload set file…** takes a LeadStinger `.lsset` (each set in it becomes
 a set here); each row can be **Download**ed as a `.lsset`, **Duplicate**d, **Rename**d or
-**Delete**d (it asks first; a copy in LeadStinger stays).
+**Delete**d (it asks first; a copy in LeadStinger stays). A set whose actions reach into other
+sets here also has **With linked sets**, which downloads them all
+[in one file](#sets-kept-on-the-server-hosted-sets).
 
 Opening a set (`#/sets/<id>`) shows it as LeadStinger lays out its board: the setlist on
 the left, the pads in their rows with their blank slots, and the selected pad's settings on
@@ -444,7 +446,8 @@ narrow pad, so its longest word fits on one line.
   subtitles, vamp, markers, actions, outputs and sends, OSC and MIDI messages, pictures, notes
   and any field a newer LeadStinger adds) go back exactly as they were; the inspector lists
   the ones a pad has. Change them in LeadStinger. An action pad that targets other pads keeps
-  pointing at the same pads when you move them. A set locked in LeadStinger opens read-only.
+  pointing at the same pads when you move them, also when they are in another set kept here;
+  the inspector names what its action is on, and says when that pad or set is gone. A set locked in LeadStinger opens read-only.
 - **Saving.** Nothing is written until **Save** (Ctrl/⌘+S), which sends the whole set and
   says so beside the button; **Undo** and **Redo** (Ctrl/⌘+Z, Ctrl/⌘+Shift+Z) step through
   every change since the set was opened. If the set changed somewhere else since you opened
@@ -1233,10 +1236,18 @@ From the command line (it needs a server, `--server`/`QC_URL`):
 quipclipper sets.upload "Bridge.lsset"              # every set in the file becomes a hosted set
 quipclipper sets.list                               # id, name, revision, tiles
 quipclipper sets.download 0f1e2d3c4b5a6978          # back as Bridge.lsset, for File ▸ Import Set…
+quipclipper sets.download 0f1e2d3c4b5a6978 --linked # with the sets its actions reach into
 quipclipper sets.add-tile 0f1e2d3c4b5a6978 alarm.flac --title "Red Alert"
 quipclipper sets.rename 0f1e2d3c4b5a6978 "Bridge crew"
 quipclipper sets.delete 0f1e2d3c4b5a6978
 ```
+
+A file with several sets becomes one hosted set each. An action in one that targets pads in
+another keeps doing so on the server, but a set downloaded on its own can't take those
+targets along. **With linked sets** beside **Download** (`--linked`) puts the set and every
+set its actions reach into in one file, and importing that in LeadStinger brings the actions
+back whole. LeadStinger's own pull and push handle one set at a time and leave such targets
+out, so pushing a set back from LeadStinger removes them here.
 
 `leadstinger.set --hosted` keeps the set it cuts from your lines as a hosted set too. To
 edit a set by hand, `sets.get ID` shows its manifest; save that, change it, and send it back

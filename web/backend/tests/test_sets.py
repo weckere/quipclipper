@@ -11,6 +11,7 @@ from pathlib import Path
 import pytest
 from fastapi.testclient import TestClient
 
+from quipclipper import setedit
 from quipclipper_web import sets as sets_mod
 from quipclipper_web.app import create_app
 from quipclipper_web.config import Settings
@@ -119,20 +120,224 @@ def test_one_set_has_an_etag_of_its_revision(tmp_path):
                  ).status_code == 304
 
 
-def test_a_multi_set_file_makes_one_set_each_and_keeps_targets_inside_a_set(tmp_path):
+CUES = {"name": "Cues", "tiles": [
+    {"file": "", "title": "Stop all", "action": {"kind": "stop", "fade": 1, "targets": [
+        {"set": 1, "tile": 1}, {"set": 0, "tile": 1, "offset": 0.5}, {"set": 1},
+        {"set": 0}]}},
+    {"file": "Cues/a.flac", "title": "A"}]}
+
+
+def two_sets(c: TestClient) -> tuple[str, str]:
+    """Bridge and Cues from one file; "Stop all" in Cues acts on both. Their ids."""
+    r = upload(c, lsset(v3(BRIDGE, CUES), {**BRIDGE_FILES, "Cues/a.flac": flac("a")}))
+    assert r.status_code == 200, r.text
+    assert r.json()["warnings"] == []
+    assert [s["name"] for s in r.json()["sets"]] == ["Bridge", "Cues"]
+    return tuple(s["id"] for s in r.json()["sets"])
+
+
+def read(c: TestClient, sid: str) -> dict:
+    return c.get(f"/api/sets/{sid}").json()
+
+
+def put(c: TestClient, sid: str, manifest: dict) -> dict:
+    r = c.put(f"/api/sets/{sid}/manifest", json=manifest, headers=CSRF,
+              params={"base_revision": read(c, sid)["revision"]})
+    assert r.status_code == 200, r.text
+    return r.json()
+
+
+def link_states(c: TestClient, sid: str) -> list[tuple]:
+    return [(x["state"], x["set_name"], x["tile"], x["title"]) for x in read(c, sid)["links"]]
+
+
+def download(c: TestClient, sid: str, **query) -> tuple[bytes, dict]:
+    r = c.get(f"/api/sets/{sid}/lsset", params=query)
+    assert r.status_code == 200, r.text
+    return r.content, json.loads(zipfile.ZipFile(io.BytesIO(r.content)).read("manifest.json"))
+
+
+def targets(manifest: dict, at: int = 0) -> list:
+    return manifest["sets"][at]["tiles"][0]["action"]["targets"]
+
+
+def test_a_multi_set_file_makes_one_set_each_and_links_targets_across_them(tmp_path):
     c = _client(tmp_path)
-    second = {"name": "Cues", "tiles": [
-        {"file": "", "title": "Stop all", "action": {"kind": "stop", "fade": 1, "targets": [
-            {"set": 1, "tile": 1}, {"set": 0, "tile": 0}, {"set": 1}]}},
-        {"file": "Cues/a.flac", "title": "A"}]}
-    r = upload(c, lsset(v3(BRIDGE, second), {**BRIDGE_FILES, "Cues/a.flac": flac("a")}))
+    bridge, cues = two_sets(c)
+    engage = read(c, bridge)["manifest"]["sets"][0]["tiles"][1]["hosted_id"]
+    got = read(c, cues)
+    assert targets(got["manifest"]) == [
+        {"set": 0, "tile": 1},
+        {"set": 1, "offset": 0.5, "hosted_set": bridge, "hosted_tile": engage},
+        {"set": 0}, {"set": 1, "hosted_set": bridge}]
+    assert got["manifest"]["sets"][0]["tiles"][0]["file"] == ""
+    assert got["linked_sets"] == [bridge] and read(c, bridge)["linked_sets"] == []
+    assert link_states(c, cues) == [("ok", "Bridge", 1, "Engage"), ("ok", "Bridge", None, None)]
+    # Only a tile something points at gets an id.
+    assert "hosted_id" not in read(c, bridge)["manifest"]["sets"][0]["tiles"][0]
+
+
+def test_linked_sets_download_as_one_file_with_their_actions_intact(tmp_path):
+    c = _client(tmp_path)
+    bridge, cues = two_sets(c)
+    data, m = download(c, cues, linked=True)
+    assert [s["name"] for s in m["sets"]] == ["Cues", "Bridge"]
+    assert targets(m) == [{"set": 0, "tile": 1}, {"set": 1, "tile": 1, "offset": 0.5},
+                          {"set": 0}, {"set": 1}]
+    names = zipfile.ZipFile(io.BytesIO(data)).namelist()
+    assert {"Cues/02 A.flac", "Bridge/02 Engage.flac"} <= set(names)
+    # Uploaded again, the copies link to each other, not to the first ones.
+    again = upload(c, data).json()
+    assert again["warnings"] == []
+    cues2, bridge2 = (s["id"] for s in again["sets"])
+    assert read(c, cues2)["linked_sets"] == [bridge2]
+    assert link_states(c, cues2)[0] == ("ok", "Bridge 2", 1, "Engage")
+    # Bridge reaches into no other set: alone either way.
+    assert len(download(c, bridge, linked=True)[1]["sets"]) == 1
+
+
+def test_links_both_ways_and_through_a_third_set_all_come_along(tmp_path):
+    c = _client(tmp_path)
+
+    def acts(name, *to):
+        return {"name": name, "tiles": [{"file": "", "title": name, "action": {
+            "kind": "stop", "targets": list(to)}}]}
+    made = upload(c, lsset(v3(acts("A", {"set": 1, "tile": 0}), acts("B", {"set": 2}),
+                              acts("C", {"set": 0, "tile": 0}, {"set": 2, "tile": 0})),
+                           {})).json()["sets"]
+    _data, m = download(c, made[1]["id"], linked=True)
+    assert [s["name"] for s in m["sets"]] == ["B", "C", "A"]
+    assert [targets(m, i) for i in range(3)] == [
+        [{"set": 1}], [{"set": 2, "tile": 0}, {"set": 1, "tile": 0}], [{"set": 0, "tile": 0}]]
+
+
+def test_a_set_downloaded_alone_names_no_wrong_set_and_uploads_back_linked(tmp_path):
+    c = _client(tmp_path)
+    bridge, cues = two_sets(c)
+    data, m = download(c, cues)
+    assert len(m["sets"]) == 1
+    # LeadStinger reads `set` as a place in the file: 1 is past its one set.
+    assert [t["set"] for t in targets(m)] == [0, 1, 0, 1]
+    r = c.put(f"/api/sets/{cues}", content=data, params={"base_revision": 1}, headers=CSRF)
+    assert r.json()["warnings"] == []
+    assert link_states(c, cues)[0] == ("ok", "Bridge", 1, "Engage")
+
+
+def test_a_link_follows_its_pad_through_the_editors_changes(tmp_path):
+    c = _client(tmp_path)
+    bridge, cues = two_sets(c)
+    tag = c.get(f"/api/sets/{cues}").headers["etag"]
+    m = read(c, bridge)["manifest"]
+    for op in ({"op": "move", "tile": 1, "to": {"kind": "row", "row": 0}},
+               {"op": "set", "tile": 0, "field": "title", "value": "Make it so"}):
+        m = setedit.apply(m, op)
+    put(c, bridge, m)
+    assert link_states(c, cues)[0] == ("ok", "Bridge", 0, "Make it so")
+    assert targets(download(c, cues, linked=True)[1])[1] == {"set": 1, "tile": 0, "offset": 0.5}
+    # Cues itself didn't change, but what it links to did.
+    r = c.get(f"/api/sets/{cues}", headers={"If-None-Match": tag})
+    assert (r.status_code, r.json()["revision"]) == (200, 1)
+    # Its own pads moved: the link stays as it was.
+    before = targets(read(c, cues)["manifest"])[1]
+    m = setedit.apply(read(c, cues)["manifest"],
+                      {"op": "move", "tile": 1, "to": {"kind": "row", "row": 0}})
+    put(c, cues, m)
+    moved = read(c, cues)["manifest"]["sets"][0]["tiles"][1]["action"]["targets"]
+    assert moved[0] == {"set": 0, "tile": 0} and moved[1] == before
+
+
+def test_a_link_to_a_removed_pad_or_a_deleted_set_stays_and_says_so(tmp_path):
+    c = _client(tmp_path)
+    bridge, cues = two_sets(c)
+    put(c, bridge, setedit.apply(read(c, bridge)["manifest"], {"op": "remove", "tile": 1}))
+    assert link_states(c, cues)[0] == ("tile_gone", "Bridge", None, None)
+    # In the file it names no set, never another pad.
+    left = targets(download(c, cues, linked=True)[1])
+    assert (left[1]["set"], left[1]["hosted_set"], left[3]) == (2, bridge, {"set": 1})
+    c.delete(f"/api/sets/{bridge}", headers=CSRF)
+    assert {x[0] for x in link_states(c, cues)} == {"set_gone"}
+    assert read(c, cues)["revision"] == 1
+    data, m = download(c, cues, linked=True)
+    assert len(m["sets"]) == 1 and [t["set"] for t in targets(m)] == [0, 1, 0, 1]
+    r = upload(c, data).json()
+    assert len(r["warnings"]) == 1 and "doesn't have" in r["warnings"][0]
+
+
+def without_ids(manifest: dict) -> dict:
+    """The manifest as LeadStinger pushes it: fields it doesn't know are gone."""
+    m = json.loads(json.dumps(manifest))
+    for tile in m["sets"][0]["tiles"]:
+        tile.pop("hosted_id", None)
+    return m
+
+
+def test_a_push_that_lost_the_ids_gets_them_back_by_clip_and_title(tmp_path):
+    c = _client(tmp_path)
+    bridge, cues = two_sets(c)
+    m = without_ids(read(c, bridge)["manifest"])
+    m["sets"][0]["tiles"].reverse()
+    put(c, bridge, m)
+    assert link_states(c, cues)[0] == ("ok", "Bridge", 0, "Engage")
+    m["sets"][0]["tiles"][0]["title"] = "Go"   # a new title, but the only pad with its clip
+    put(c, bridge, m)
+    assert link_states(c, cues)[0] == ("ok", "Bridge", 0, "Go")
+    # The same through a whole set file.
+    file = lsset(v3({"name": "Bridge", "tiles": [{"file": "x.flac", "title": "New"},
+                                                 {"file": "y.flac", "title": "Go"}]}),
+                 {"x.flac": flac("new"), "y.flac": flac("eng")})
+    r = c.put(f"/api/sets/{bridge}", content=file, params={"base_revision": 3}, headers=CSRF)
     assert r.status_code == 200
-    made = r.json()
-    assert [s["name"] for s in made["sets"]] == ["Bridge", "Cues"]
-    assert len(made["warnings"]) == 1 and "Cues" in made["warnings"][0]
-    cues = c.get(f"/api/sets/{made['sets'][1]['id']}").json()["manifest"]["sets"][0]
-    assert cues["tiles"][0]["action"]["targets"] == [{"set": 0, "tile": 1}, {"set": 0}]
-    assert cues["tiles"][0]["file"] == ""
+    assert link_states(c, cues)[0] == ("ok", "Bridge", 1, "Go")
+
+
+def test_an_id_is_never_given_to_a_pad_that_may_be_another(tmp_path):
+    c = _client(tmp_path)
+    twins = {"name": "Twins", "tiles": [{"file": "a.flac", "title": "A"},
+                                        {"file": "a.flac", "title": "A"}]}
+    act = {"name": "Act", "tiles": [{"file": "", "title": "Stop", "action": {
+        "kind": "stop", "targets": [{"set": 0, "tile": 0}]}}]}
+    twin, acts = (s["id"] for s in upload(c, lsset(v3(twins, act), {"a.flac": flac("a")})
+                                          ).json()["sets"])
+    # The pad it is on is removed; the other one, the same clip and title, isn't it.
+    put(c, twin, setedit.apply(read(c, twin)["manifest"], {"op": "remove", "tile": 0}))
+    assert link_states(c, acts) == [("tile_gone", "Twins", None, None)]
+
+
+def test_replacing_a_set_without_its_links_says_so(tmp_path):
+    c = _client(tmp_path)
+    _bridge, cues = two_sets(c)
+    plain = {"name": "Cues", "tiles": [{"file": "a.flac", "title": "A"}]}
+    r = c.put(f"/api/sets/{cues}", content=lsset(v3(plain), {"a.flac": flac("a")}),
+              params={"base_revision": 1}, headers=CSRF)
+    assert len(r.json()["warnings"]) == 1 and "other hosted sets" in r.json()["warnings"][0]
+
+
+def test_a_copy_reaches_into_the_same_sets(tmp_path):
+    c = _client(tmp_path)
+    bridge, cues = two_sets(c)
+    copy = c.post(f"/api/sets/{cues}/duplicate", json={}, headers=CSRF).json()
+    assert copy["linked_sets"] == [bridge]
+    c.post(f"/api/sets/{bridge}/duplicate", json={}, headers=CSRF)
+    assert read(c, cues)["linked_sets"] == [bridge]
+
+
+def test_targets_that_name_nothing_are_dropped_with_a_warning(tmp_path):
+    c = _client(tmp_path)
+    odd = {"name": "Odd", "tiles": [{"file": "", "title": "Stop", "action": {
+        "kind": "stop", "targets": [{"set": 7}, {"set": 1, "tile": 9}, {"set": -1}, "x",
+                                    {"set": True}, {"set": 1, "tile": "0"}, {"tile": 0}]}}]}
+    r = upload(c, lsset(v3(odd, {"name": "B", "tiles": []}), {})).json()
+    assert len(r["warnings"]) == 1 and "6 action target" in r["warnings"][0]
+    assert targets(read(c, r["sets"][0]["id"])["manifest"]) == [{"tile": 0, "set": 0}]
+
+
+def test_the_linked_file_has_the_oldest_version_of_its_sets(tmp_path):
+    """Before version 3 every hotkey was written; LeadStinger tells by the file's version."""
+    c = _client(tmp_path)
+    bridge, cues = two_sets(c)
+    put(c, bridge, {**read(c, bridge)["manifest"], "version": 2})
+    assert download(c, cues, linked=True)[1]["version"] == 2
+    assert download(c, cues)[1]["version"] == 3
 
 
 def test_a_zipped_pack_folder_and_a_starter_manifest_are_set_files_too(tmp_path):

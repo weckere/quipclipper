@@ -7904,6 +7904,7 @@ const setEd = {
   focus: null,         // [row, slot] of the board's roving tab stop
   pending: new Map(),  // media name -> Blob uploaded this session (re-sent if pruned)
   list: [],            // the sets' summaries, for the sidebar
+  links: [],           // what the actions' targets in other sets were when it was read
   locked: false,
 };
 
@@ -7972,6 +7973,14 @@ function setsRow(s) {
   const dl = el("a", { className: "link-btn", title: `Download “${s.name}” as a LeadStinger set file (.lsset)`, text: "Download",
     href: `/api/sets/${encodeURIComponent(s.id)}/lsset`, download: "" });
   dl.dataset.action = "sets.download";
+  const dls = [dl];
+  if (s.linked_sets.length) {
+    const all = el("a", { className: "link-btn", text: "With linked sets", download: "",
+      title: `Download “${s.name}” and the sets its actions reach into, in one LeadStinger set file: the actions work there`,
+      href: `/api/sets/${encodeURIComponent(s.id)}/lsset?linked=true` });
+    all.dataset.action = "sets.download";
+    dls.push(all);
+  }
   const dup = el("button", { className: "link-btn", title: `Make a copy of “${s.name}”`, text: "Duplicate" });
   dup.dataset.action = "sets.duplicate";
   dup.onclick = () => setsAct(postJSON(`/api/sets/${encodeURIComponent(s.id)}/duplicate`, {}), (r) => `Made “${r.name}”.`);
@@ -7985,10 +7994,12 @@ function setsRow(s) {
   const del = el("button", { className: "link-btn danger-link", title: `Delete “${s.name}” and its clips from this server (asks first)`, text: "Delete" });
   del.dataset.action = "sets.delete";
   del.onclick = () => {
-    if (!confirm(`Delete “${s.name}” (${plural(s.tiles, "pad")}) from this server? Its clips go too; a copy in LeadStinger stays.`)) return;
+    const users = setEd.list.filter((o) => o.id !== s.id && o.linked_sets.includes(s.id)).map((o) => `“${o.name}”`);
+    if (!confirm(`Delete “${s.name}” (${plural(s.tiles, "pad")}) from this server? Its clips go too; a copy in LeadStinger stays.`
+      + (users.length ? ` Actions in ${users.join(", ")} point into it and will have nothing to act on there.` : ""))) return;
     setsAct(apiFetch(`/api/sets/${encodeURIComponent(s.id)}`, { method: "DELETE" }).then(setsReply), () => `Deleted “${s.name}”.`);
   };
-  acts.append(dl, dup, ren, del);
+  acts.append(...dls, dup, ren, del);
   li.append(open, acts);
   return li;
 }
@@ -8078,6 +8089,7 @@ async function openSet(id, { fromLink = false } = {}) {
 function setsLoad(got) {
   setEd.id = got.id;
   setEd.revision = got.revision;
+  setEd.links = got.links;
   setEd.history = [{ label: "as read", manifest: got.manifest }];
   setEd.at = 0;
   setEd.savedAt = 0;
@@ -8725,7 +8737,7 @@ $("set-conflict-keep").onclick = () => { $("set-conflict").hidden = true; $("set
 // --- the inspector -----------------------------------------------------------------------
 
 const PAD_KNOWN = new Set(["file", "title", "emoji", "color", "mode", "hold", "pausable", "one_shot",
-  "loop", "volume", "muted", "gain_db", "fade_in", "fade_out", "trim_start", "trim_end"]);
+  "loop", "volume", "muted", "gain_db", "fade_in", "fade_out", "trim_start", "trim_end", "hosted_id"]);
 
 function setsInspector() {
   const sel = setEd.sel;
@@ -8758,6 +8770,8 @@ function setsInspector() {
     c.setAttribute("aria-checked", on ? "true" : "false");
     c.tabIndex = on ? 0 : -1;
   }
+  const targets = SG.targetNames(t, theSet().tiles, setEd.links);
+  $("pad-targets").textContent = targets.length ? `Its action is on ${targets.join(", ")}.` : "";
   const kept = Object.keys(t).filter((k) => !PAD_KNOWN.has(k));
   $("pad-kept").textContent = kept.length ? `Also has ${kept.join(", ")}: kept as they are (edit them in LeadStinger).` : "";
   $("pad-play").textContent = setsAud.tile === i && setsAud.node ? "Stop" : "Play";

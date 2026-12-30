@@ -798,15 +798,25 @@ kept unpacked. Its manifest is LeadStinger's own:
   field LeadStinger adds next year included, is stored and handed back exactly as it came.
   An editor must do the same: change what it understands and send the rest back untouched.
 - **One set per hosted set.** An action tile's `targets` name sets by their place in the
-  file, so in a hosted set they say `"set": 0`.
+  file, so a target in the set itself says `"set": 0`.
+- **Targets in other sets** are links to those hosted sets: `{"set": 1, "hosted_set":
+  "<id>", "hosted_tile": "<tile id>"}` (plus the target's other fields, such as `offset`).
+  `set` is any place but 0, so a reader that doesn't know links finds no such set in the file
+  and passes the target over. `hosted_tile` is the `hosted_id` field of a tile there, which
+  goes with the tile wherever it is moved; without it the target is every tile of the set.
+  An editor sends `hosted_set`, `hosted_tile` and `hosted_id` back untouched, as any field.
+  A write that lost a tile's `hosted_id` (LeadStinger drops fields it doesn't know) gets it
+  back when the tile is still recognisable: the same clip and title, else a clip only one
+  tile has. A link lost from the action itself is not put back.
 - **The theme.** A set file that carries a user theme (`theme_file`, a `.lstheme` folder)
   keeps it as `theme/<name>.lstheme`; it travels only in the [download](#download-lsset).
 
 **Summary** (in the list, and every write's reply):
-`{id, name, revision, created, updated, tiles, bytes, format, version}`. `id` is 16
+`{id, name, revision, created, updated, tiles, bytes, format, version, linked_sets}`. `id` is 16
 lower-case hex characters, fixed for the set's life. `revision` starts at 1. `created` and
 `updated` are UTC ISO 8601 (`2026-12-11T18:32:04Z`). `tiles` counts the set's tiles and
-`bytes` its media.
+`bytes` its media. `linked_sets` lists the ids of the other sets its actions reach into, gone
+ones included.
 
 **The revision rule.** Every change to a set's manifest adds 1 to its `revision`: a
 replace, a manifest write, a tile added or given a new clip, a rename. Adding media
@@ -826,8 +836,15 @@ back as `If-None-Match` to get `304` when nothing has.
 
 #### One set
 
-`GET /api/sets/{id}` → `{…summary, manifest, media: [{name, size}]}`, with `ETag:
+`GET /api/sets/{id}` → `{…summary, manifest, media: [{name, size}], links}`, with `ETag:
 "<id>-<revision>"` (`If-None-Match` → `304`). `404` for an unknown id.
+
+`links` says what the actions' targets in other sets are now, each once: `{hosted_set,
+hosted_tile, state, set_name, tile, title}`. `state` is `ok`, `set_gone` (that set was
+deleted, or was never on this server) or `tile_gone` (its tile was removed); `tile` is the
+tile's place there now and `title` its title, both `null` for a whole set. A target whose set
+or tile is gone stays in the manifest and does nothing. A set with links has a longer `ETag`,
+which also changes when one of them does.
 
 #### Media
 
@@ -843,7 +860,15 @@ max-age=31536000, immutable`: a name never changes what it holds. `Range` reques
 set file LeadStinger imports (File ▸ Import Set…, or `leadstinger-cli set.import`), its
 clips named as LeadStinger names them (`Bridge/01 Red Alert.flac`, pictures under
 `Bridge/pictures/`) and the manifest's paths rewritten to match. Uploading it again gives
-the same manifest.
+the same manifest. The file holds the one set, so LeadStinger leaves out the actions' targets
+in other sets.
+
+`?linked=true` (CLI `sets.download --linked`) puts those sets in the file as well: this set
+first, then every set its actions reach into, and those sets' in turn. The targets name
+places in the file again, so the actions work in LeadStinger, and a file uploaded with
+several sets comes back with its actions between them intact. Sets that only point *at* this
+one aren't included: download from the set whose actions reach the others. The theme is this
+set's; when the sets' `version` differs the file has the lowest.
 
 #### Upload
 
@@ -856,12 +881,15 @@ a blank one becomes `Set`), and a name another set has already (compared without
 a number: `Bridge 2`. A LeadStinger starter pack's
 manifest (`leadstinger-starter`, or none) is stored as `leadstinger-set` version 3, which
 means the same; an older `leadstinger-set` keeps its `version`, since LeadStinger reads
-its hotkeys by it. Action targets that point into another set of the file can't follow the
-set out of it: they are dropped, and `warnings` says how many.
+its hotkeys by it. Action targets in another set of the file become links to the hosted set
+made from it ([above](#hosted-sets)). A target that names nothing in the file is dropped, and
+`warnings` says how many; one that links to a hosted set this server doesn't have is kept,
+with a warning.
 
 `PUT /api/sets/{id}?base_revision=N` with a set file holding one set replaces the set: its
 manifest, its media and its theme, under the same id, at revision N + 1 (`409` when stale).
-Media the new set doesn't name are removed. The reply is as for `POST`.
+Media the new set doesn't name are removed. Links from other sets keep pointing at it. The
+reply is as for `POST`; `warnings` also says when the set's own links aren't in the file.
 
 #### Edit
 
@@ -888,8 +916,9 @@ Two shortcuts write the manifest for you: `POST /api/sets/{id}/tiles` adds a til
 `PUT /api/sets/{id}/tiles/{tile}/file` gives an existing tile a new clip, keeping every
 other field of it (`404` for a tile that isn't there). `POST /api/sets/{id}/rename`
 `{name, base_revision?}` renames the set; `POST /api/sets/{id}/duplicate` `{name?}` copies
-it into a new set (default name: the same, numbered); `DELETE /api/sets/{id}` →
-`{deleted, name}`.
+it into a new set (default name: the same, numbered), whose actions reach into the same other
+sets, while other sets' actions stay on the original; `DELETE /api/sets/{id}` →
+`{deleted, name}`, and links to it from other sets then say `set_gone`.
 
 `POST /api/sets/new` `{name?, columns?}` makes an empty set at revision 1 for an editor to
 fill: `{"format": "leadstinger-set", "version": 3, "app": "QuipClipper", "sets": [{"name",
@@ -903,8 +932,8 @@ changes are those of `quipclipper sets.edit` (the same operations, in `setgrid.j
 `setedit.py`): tile order, `rows`, `blanks`, and a tile's `title`, `emoji`, `color`,
 `trim_start`, `trim_end`, `volume`, `muted`, `gain_db`, `fade_in`, `fade_out`, `loop`, `hold`,
 `pausable`, `one_shot` and `mode` (kept as LeadStinger's older builds read it); an action
-tile's `targets` into the set are renumbered when tiles move. Every other field is sent back
-as it came.
+tile's `targets` in the set itself are renumbered when tiles move. Every other field is sent
+back as it came, links to other sets included.
 
 #### Limits and safety
 

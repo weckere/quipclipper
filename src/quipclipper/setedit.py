@@ -12,7 +12,8 @@ ported rule for rule: :func:`derive`, :func:`put`, :func:`take` and :func:`arran
 Every operation returns a new manifest. It changes only the fields it is about and hands
 every other one back as it came, unknown ones included (the server's rule, D-155), with
 one exception: an action tile's ``targets`` name tiles by their place in the set, so a
-change of order renumbers them (and drops a target whose tile was removed).
+change of order renumbers them (and drops a target whose tile was removed). A target in
+another hosted set names it by id (``hosted_set``, ``hosted_tile``) and stays as it is.
 """
 
 from __future__ import annotations

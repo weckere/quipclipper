@@ -1075,8 +1075,19 @@ in `state_dir/sets/<id>/`, so the folder is itself a pack LeadStinger can read:
   can be served `immutable`. Media no manifest names are pruned by the next manifest write,
   so the store needs no background collector.
 - *One set per hosted set,* each with a revision: conflicts stay per board, not per
-  library. A multi-set file is split, and action targets into other sets are dropped (with
-  a warning), since targets name sets by their place in the file.
+  library. A multi-set file is split.
+- *Action targets across sets are links by id* (D-192, D-193, D-194,
+  `setlinks.py`). A set file names a target by the set's and
+  the tile's place in it, which means nothing once the sets stand alone and change on their
+  own. So an upload turns such a target into `hosted_set` (the hosted set's id) and
+  `hosted_tile`, matching a `hosted_id` written on the tile there, which moves with it in any
+  editor that keeps unknown fields. `set` is 1, a place a one-set file doesn't have, so
+  LeadStinger passes the target over instead of misreading it. LeadStinger drops the ids when
+  it pushes a set back; they are put back on tiles with the same clip and title (its own rule
+  for matching a pulled set), or a clip only one tile has. A target whose set or tile is gone
+  stays, reported as gone: deleting a set changes no other set and makes no one's revision
+  stale. The links are also what `lsset?linked=true` follows to write the sets back into one
+  file, so uploaded files need no group of their own on the server.
 - *A revision, not a lock.* Every manifest change adds 1; a writer names the revision it
   read (`base_revision`) and a stale one is a `409` carrying the current revision. Whole-set
   writes must name it; small ones may. `set.json` records the manifest's SHA-256, so a
@@ -1090,7 +1101,10 @@ in `state_dir/sets/<id>/`, so the folder is itself a pack LeadStinger can read:
 shared by every set (dedupes across sets, but a delete must scan them all), a JSON
 merge-patch of the manifest (arrays are replaced whole, so a tile can't be patched; an
 editor sends the whole manifest instead), `If-Match` instead of `base_revision` (awkward
-from the CLI), and hosting a whole multi-set file as one unit.
+from the CLI), hosting a whole multi-set file as one unit, targets by place in the other
+hosted set (every reorder there would have to rewrite this one), and a record of which sets
+were uploaded together (one more thing to name, show and keep true, for what the links
+already say).
 
 
 **The set editor is a JavaScript board over the manifest, saved whole** (D-157,
@@ -1105,8 +1119,8 @@ way LeadStinger arranges its own board, without a model of a tile:
 - *Operations on the manifest as read.* Each change (move, blank, unblank, remove, set a
   field, add, a new clip, rename) is a pure function from manifest to manifest that touches
   only its own fields, written as LeadStinger writes them (a default is left out); every
-  other field goes back as it came. One exception: an action tile's `targets` name tiles by
-  place, so they are renumbered when tiles move.
+  other field goes back as it came. One exception: an action tile's `targets` in its own set
+  name tiles by place, so they are renumbered when tiles move.
 - *Pads are dragged by pointer events.* The browser's own drag and drop never starts from a
   touch, so mouse, pen and finger share one path, and `setgrid.js` `dropAt` turns a point on
   the drawn board into a place (a pure function, tested under node). A mouse drags after a

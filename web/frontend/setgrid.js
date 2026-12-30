@@ -8,7 +8,8 @@
 // arrange). Every operation returns a new manifest and changes only the fields it is
 // about; every other field, unknown ones included, goes back as it came (D-155). The one
 // exception: an action tile's `targets` name tiles by their place, so a change of order
-// renumbers them (and drops a target whose tile was removed).
+// renumbers them (and drops a target whose tile was removed). A target in another hosted
+// set names it by id (`hosted_set`, `hosted_tile`) and stays as it is.
 (function (root) {
   "use strict";
 
@@ -457,10 +458,32 @@
     return [start, end];
   }
 
+  /** What an action tile acts on, one phrase per target, for the inspector. `links` is
+   *  the server's report of the targets in other hosted sets (GET /api/sets/{id}). */
+  function targetNames(tile, tiles, links) {
+    const targets = tile && tile.action && Array.isArray(tile.action.targets) ? tile.action.targets : [];
+    const quoted = (title) => (title ? `“${title}”` : "an untitled pad");
+    return targets.map((t) => {
+      if (!t || typeof t !== "object") return "a target that can't be read";
+      if ((t.set ?? 0) === 0) {
+        if (t.tile == null) return "every pad of this set";
+        return tiles[t.tile] ? quoted(tiles[t.tile].title) : "a pad that isn't there";
+      }
+      if (typeof t.hosted_set !== "string") return "a set that isn't there";
+      const tileId = t.hosted_tile ?? null;
+      const link = (links || []).find((l) => l.hosted_set === t.hosted_set && l.hosted_tile === tileId);
+      if (!link) return "a pad in another set";
+      if (link.state === "set_gone") return "a set that is no longer on this server";
+      if (link.state === "tile_gone") return `a pad that is no longer in the set “${link.set_name}”`;
+      return tileId === null ? `every pad of the set “${link.set_name}”`
+        : `${quoted(link.title)} in the set “${link.set_name}”`;
+    });
+  }
+
   const api = {
     COLORS, COLOR_FILL, FIELDS, DEFAULT_COLUMNS, GAIN_DB_MAX, FADE_MAX, EditError,
     derive, put, find, take, gridOf, columnsOf, arrange, apply, pressOf, rowMove,
-    placeAfterTake, dropAt, staysPut, titleSize, trimOf,
+    placeAfterTake, dropAt, staysPut, titleSize, trimOf, targetNames,
   };
   if (typeof module !== "undefined" && module.exports) module.exports = api;
   else root.SetGrid = api;

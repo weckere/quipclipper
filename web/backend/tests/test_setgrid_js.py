@@ -221,6 +221,53 @@ def test_a_title_shrinks_until_its_longest_word_fits():
 
 
 @needs_frontend
+@needs_node
+def test_moving_and_removing_pads_leaves_links_to_other_sets_alone():
+    link = {"set": 1, "hosted_set": "0f1e2d3c4b5a6978", "hosted_tile": "ab"}
+    whole = {"set": 1, "hosted_set": "0f1e2d3c4b5a6978"}
+    manifest = {"sets": [{"name": "S", "tiles": [
+        {"title": "Stop", "file": "", "action": {"targets": [link, {"set": 0, "tile": 2}, whole]}},
+        {"title": "A", "file": "media/a", "hosted_id": "cd"}, {"title": "B", "file": "media/b"}]}]}
+    ops = [{"op": "move", "tile": 1, "to": {"kind": "row", "row": 0}}, {"op": "remove", "tile": 2}]
+    js = [step["manifest"] for step in _node([{"manifest": manifest, "ops": ops}],
+                                             {"moves": [], "after": []})["out"][0]]
+    assert js == [step["manifest"] for step in _python(manifest, ops)]
+    tiles = js[1]["sets"][0]["tiles"]
+    assert tiles[0]["hosted_id"] == "cd"
+    assert tiles[1]["action"]["targets"] == [link, whole]
+
+
+@needs_frontend
+@needs_node
+def test_the_inspector_names_what_an_action_is_on():
+    sid = "0f1e2d3c4b5a6978"
+    tiles = [{"title": "A"}, {}]
+
+    def report(tile, state, name="Bridge", title=None, of=sid):
+        return {"hosted_set": of, "hosted_tile": tile, "state": state, "set_name": name,
+                "title": title}
+    links = [report("x", "ok", title="Engage"), report(None, "ok"), report("y", "tile_gone"),
+             report("z", "set_gone", None, of="f" * 16)]
+    tile = {"action": {"targets": [
+        {"set": 0, "tile": 0}, {"tile": 1}, {"set": 0}, {"set": 0, "tile": 9},
+        {"set": 1, "hosted_set": sid, "hosted_tile": "x"}, {"set": 1, "hosted_set": sid},
+        {"set": 1, "hosted_set": sid, "hosted_tile": "y"},
+        {"set": 1, "hosted_set": "f" * 16, "hosted_tile": "z"}, {"set": 3}]}}
+    script = ("const G = require(process.argv[1]); const [t, a, l] = JSON.parse(process.argv[2]);"
+              "process.stdout.write(JSON.stringify([G.targetNames(t, a, l), "
+              "G.targetNames({}, a, l)]));")
+    proc = subprocess.run([NODE, "-e", script, str(FRONTEND / "setgrid.js"),
+                           json.dumps([tile, tiles, links])],
+                          capture_output=True, text=True, timeout=60)
+    assert proc.returncode == 0, proc.stderr
+    assert json.loads(proc.stdout) == [[
+        "“A”", "an untitled pad", "every pad of this set", "a pad that isn't there",
+        "“Engage” in the set “Bridge”", "every pad of the set “Bridge”",
+        "a pad that is no longer in the set “Bridge”", "a set that is no longer on this server",
+        "a set that isn't there"], []]
+
+
+@needs_frontend
 def test_a_pad_is_dragged_with_pointer_events():
     """The browser's own drag and drop never starts from a touch, so a pad must not go back
     to it, and a held pad must stop the page from scrolling."""

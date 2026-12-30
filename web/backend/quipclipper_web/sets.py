@@ -18,6 +18,10 @@ overwrite each other silently. Files are written beside their final name and ren
 place; a whole set is built in a staging folder and swapped in, so a reader never sees half
 of one.
 
+An action's targets in another set of the uploaded file become links to that hosted set
+(``setlinks.py``), which :meth:`SetStore.export` turns back into places in the file when it
+writes the linked sets with it.
+
 Uploads are zip files from other machines, so nothing in one is trusted: only the files the
 manifest names are read, never extracted by their own names, and the bytes really read
 count against :class:`Limits` (a zip bomb stops at the cap, whatever its headers claim).
@@ -41,6 +45,7 @@ from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 from typing import Callable, Iterable
 
+from . import setlinks
 from .lsset import safe_name
 
 FORMAT = "leadstinger-set"
@@ -297,7 +302,8 @@ class SetStore:
                 "revision": meta["revision"], "created": meta["created"],
                 "updated": meta["updated"], "tiles": len(the_set.get("tiles", [])),
                 "bytes": size, "format": manifest.get("format"),
-                "version": manifest.get("version")}
+                "version": manifest.get("version"),
+                "linked_sets": setlinks.linked_sets(the_set)}
 
     @staticmethod
     def _check(set_id: str, meta: dict, base: int | None) -> None:
@@ -362,7 +368,11 @@ class SetStore:
 
     @staticmethod
     def set_etag(summary: dict) -> str:
-        return f'"{summary["id"]}-{summary["revision"]}"'
+        """The set's revision and, when its actions reach into other sets, what those links
+        are now: another set's change shows in ``links`` without a new revision here."""
+        links = summary.get("links")
+        now = "-" + _sha_of(json.dumps(links).encode())[:12] if links else ""
+        return f'"{summary["id"]}-{summary["revision"]}{now}"'
 
     def summary(self, set_id: str) -> dict:
         return self._summary(*self._load(set_id))
@@ -371,8 +381,36 @@ class SetStore:
         d, meta, manifest = self._load(set_id)
         media = sorted((p.name, p.stat().st_size) for p in (d / MEDIA).iterdir()) \
             if (d / MEDIA).is_dir() else []
+        the_set = _the_set(manifest)
+        others = self._existing(setlinks.linked_sets(the_set))
         return {**self._summary(d, meta, manifest), "manifest": manifest,
+                "links": setlinks.describe(the_set, {
+                    sid: _the_set(m) for sid, (_d, m) in others.items()}),
                 "media": [{"name": n, "size": s} for n, s in media]}
+
+    def _existing(self, ids: Iterable[str]) -> dict[str, tuple[Path, dict]]:
+        """(folder, manifest) of those of ``ids`` that can be read, by id."""
+        out = {}
+        for sid in ids:
+            try:
+                d, _meta, manifest = self._load(sid)
+                _the_set(manifest)
+            except (OSError, ValueError, KeyError, IndexError, SetError):
+                continue
+            out[sid] = (d, manifest)
+        return out
+
+    def _with_linked(self, set_id: str) -> dict[str, tuple[Path, dict]]:
+        """The set, then every set its actions reach into, and those sets' in turn."""
+        d, _meta, manifest = self._load(set_id)
+        found = {set_id: (d, manifest)}
+        ahead = [manifest]
+        while ahead:
+            new = [s for s in setlinks.linked_sets(_the_set(ahead.pop(0))) if s not in found]
+            for sid, (folder, other) in self._existing(new).items():
+                found[sid] = (folder, other)
+                ahead.append(other)
+        return found
 
     def media_path(self, set_id: str, name: str) -> Path:
         """The file ``name`` names: ``<sha256>.<ext>``, or the bare hash."""
@@ -385,38 +423,43 @@ class SetStore:
             return d / MEDIA / name
         raise NotFound(f"Set {set_id} has no media {name!r}.")
 
-    def export(self, set_id: str) -> tuple[Path, str]:
+    def export(self, set_id: str, *, linked: bool = False) -> tuple[Path, str]:
         """Write the set as a ``.lsset`` file in the store's temp folder. Returns (the
-        file, the name to download it as); the caller removes the file."""
-        d, meta, manifest = self._load(set_id)
-        manifest = json.loads(_manifest_bytes(manifest))
-        the_set = _the_set(manifest)
-        folder = safe_name(the_set.get("name") or "Set", fallback="Set")
+        file, the name to download it as); the caller removes the file. ``linked`` puts the
+        sets its actions reach into in the file too, after it, so those actions work where
+        the file is opened. Everything about the file as a whole (its theme, its ``app``) is
+        this set's."""
+        if linked:
+            found = self._with_linked(set_id)
+        else:
+            d, _meta, manifest = self._load(set_id)
+            found = {set_id: (d, manifest)}
+        d, manifest = found[set_id]
+        sets = [_the_set(m) for _d, m in found.values()]
+        setlinks.to_places(sets, list(found))
+        # Before version 3 every hotkey was written, set by hand or not, and LeadStinger
+        # tells them apart by the version: with one older set, the file is an older file.
+        versions = [m["version"] for _d, m in found.values()
+                    if isinstance(m.get("version"), int)]
+        manifest = {**manifest, "sets": sets}
+        if versions:
+            manifest["version"] = min(versions)
         theme_folder = None
+        taken: set[str] = set()
         if isinstance(manifest.get("theme_file"), str):
             rel = _rel(manifest["theme_file"])
             if rel and rel.startswith(THEME + "/") and (d / rel).exists():
                 theme_folder = rel
-                name = PurePosixPath(rel).name
-                if name.casefold() == folder.casefold():
-                    folder += " 2"
-                manifest["theme_file"] = name
+                manifest["theme_file"] = PurePosixPath(rel).name
+                taken.add(manifest["theme_file"].casefold())
         files: list[tuple[str, Path]] = []
-        placed: dict[str, str] = {}
-        for i, tile in enumerate(the_set.get("tiles", [])):
-            if not isinstance(tile, dict):
-                continue
-            for key in _media_fields(tile):
-                name = media_ref(tile[key])
-                if not name:
-                    continue
-                if name not in placed:
-                    ext = name.rsplit(".", 1)[1]
-                    sub = "pictures/" if key == "picture" else ""
-                    title = safe_name(str(tile.get("title") or "Untitled"), fallback="Untitled")
-                    placed[name] = f"{folder}/{sub}{i + 1:02d} {title}.{ext}"
-                    files.append((placed[name], d / MEDIA / name))
-                tile[key] = placed[name]
+        folders = []
+        for (home, _m), the_set in zip(found.values(), sets):
+            folder = _free_folder(safe_name(the_set.get("name") or "Set", fallback="Set"),
+                                  taken)
+            folders.append(folder)
+            files += self._name_media(home, the_set, folder)
+        folder = folders[0]
         out = self._tmp() / f"export-{secrets.token_hex(8)}{EXTENSION}"
         try:
             with zipfile.ZipFile(out, "w", compression=zipfile.ZIP_STORED,
@@ -442,6 +485,28 @@ class SetStore:
             raise
         return out, folder + EXTENSION
 
+    @staticmethod
+    def _name_media(home: Path, the_set: dict, folder: str) -> list[tuple[str, Path]]:
+        """Name the set's clips and pictures after their tiles, in ``folder`` of the file:
+        (name in the file, the media file) of each. Changes the tiles to match."""
+        files: list[tuple[str, Path]] = []
+        placed: dict[str, str] = {}
+        for i, tile in enumerate(the_set.get("tiles", [])):
+            if not isinstance(tile, dict):
+                continue
+            for key in _media_fields(tile):
+                name = media_ref(tile[key])
+                if not name:
+                    continue
+                if name not in placed:
+                    ext = name.rsplit(".", 1)[1]
+                    sub = "pictures/" if key == "picture" else ""
+                    title = safe_name(str(tile.get("title") or "Untitled"), fallback="Untitled")
+                    placed[name] = f"{folder}/{sub}{i + 1:02d} {title}.{ext}"
+                    files.append((placed[name], home / MEDIA / name))
+                tile[key] = placed[name]
+        return files
+
     # --- uploads (whole set files) ---------------------------------------------------------
 
     def upload(self, file: Path, *, name: str | None = None) -> dict:
@@ -457,8 +522,13 @@ class SetStore:
                 _the_set(staged[0][1])["name"] = check_name(name)
             out = []
             with self._lock:
-                for folder, manifest in staged:
+                ids: list[str] = []
+                while len(ids) < len(staged):
                     sid = self._new_id()
+                    if sid not in ids:
+                        ids.append(sid)
+                self._link(staged, ids, warnings)
+                for sid, (folder, manifest) in zip(ids, staged):
                     the_set = _the_set(manifest)
                     the_set["name"] = self._unique_name(_name_of(the_set))
                     now = iso(self.clock())
@@ -483,9 +553,16 @@ class SetStore:
                                f"{len(staged)}.")
             folder, manifest = staged[0]
             with self._lock:
-                d, meta, _old = self._load(set_id)
+                d, meta, old = self._load(set_id)
                 self._check(set_id, meta, base_revision)
+                self._link(staged, [set_id], warnings)
                 the_set = _the_set(manifest)
+                lost = set(setlinks.links(_the_set(old))) - set(setlinks.links(the_set))
+                if lost:
+                    warnings.append(f"The set's actions pointed at {len(lost)} thing(s) in "
+                                    "other hosted sets that the new file doesn't name; those "
+                                    "targets are gone.")
+                setlinks.carry_ids(_the_set(old), the_set)
                 the_set["name"] = self._unique_name(_name_of(the_set), exclude=set_id)
                 meta = {**meta, "revision": meta["revision"] + 1,
                         "updated": iso(self.clock())}
@@ -498,6 +575,21 @@ class SetStore:
         finally:
             for f, _ in staged:  # gone already when it was swapped in
                 shutil.rmtree(f, ignore_errors=True)
+
+    def _link(self, staged: list[tuple[Path, dict]], ids: list[str],
+              warnings: list[str]) -> None:
+        """Point the action targets of one file's sets at the hosted sets they become."""
+        sets = [_the_set(manifest) for _folder, manifest in staged]
+        for the_set, dropped in zip(sets, setlinks.from_places(sets, ids)):
+            name = _name_of(the_set)
+            if dropped:
+                warnings.append(f"Set {name!r}: {dropped} action target(s) name nothing in "
+                                "the file and were dropped.")
+            there = set(ids) | set(self._ids())
+            gone = sum(sid not in there for sid, _tile in setlinks.links(the_set))
+            if gone:
+                warnings.append(f"Set {name!r}: {gone} action target(s) are in hosted sets "
+                                "this server doesn't have; they are kept but do nothing.")
 
     def _new_id(self) -> str:
         while True:
@@ -538,7 +630,7 @@ class SetStore:
                     folder = self._tmp() / f"stage-{secrets.token_hex(8)}"
                     (folder / MEDIA).mkdir(parents=True)
                     staged.append((folder, None))  # cleaned up on failure
-                    hosted = self._hosted_manifest(manifest, index, warnings)
+                    hosted = self._hosted_manifest(manifest, index)
                     try:
                         self._stage_files(zf, names, root, hosted, folder, budget)
                     except (zipfile.BadZipFile, zlib.error, EOFError) as exc:
@@ -594,34 +686,17 @@ class SetStore:
         return manifest
 
     @staticmethod
-    def _hosted_manifest(manifest: dict, index: int, warnings: list[str]) -> dict:
+    def _hosted_manifest(manifest: dict, index: int) -> dict:
         """The manifest of one hosted set: the file's own fields, its one set. A
         LeadStinger starter pack's manifest says the same in version 3 of a set file; an
-        older set file keeps its version (LeadStinger reads its hotkeys by it)."""
+        older set file keeps its version (LeadStinger reads its hotkeys by it). Its action
+        targets still name places in the file (:meth:`_link`)."""
         hosted = json.loads(json.dumps({k: v for k, v in manifest.items() if k != "sets"}))
         if manifest.get("format") in (None, STARTER_FORMAT):
             hosted["format"], hosted["version"] = FORMAT, VERSION
         elif not isinstance(manifest.get("version"), int):
             hosted["version"] = VERSION
-        the_set = json.loads(json.dumps(manifest["sets"][index]))
-        name = the_set.get("name") or f"set {index + 1}"
-        # Action targets name sets by their place in the file: here, the set is the only
-        # one, so targets in it point at 0 and those in other sets can't follow it.
-        dropped = 0
-        for tile in the_set.get("tiles", []):
-            action = tile.get("action") if isinstance(tile, dict) else None
-            if isinstance(action, dict) and isinstance(action.get("targets"), list):
-                kept = []
-                for t in action["targets"]:
-                    if isinstance(t, dict) and t.get("set", 0) == index:
-                        kept.append({**t, "set": 0})
-                    else:
-                        dropped += 1
-                action["targets"] = kept
-        if dropped:
-            warnings.append(f"Set {name!r}: {dropped} action target(s) in other sets of the "
-                            "file were dropped; each set is hosted on its own.")
-        hosted["sets"] = [the_set]
+        hosted["sets"] = [json.loads(json.dumps(manifest["sets"][index]))]
         return hosted
 
     def _stage_files(self, zf: zipfile.ZipFile, names: dict[str, zipfile.ZipInfo],
@@ -695,10 +770,11 @@ class SetStore:
         except (ValueError, UnicodeDecodeError) as exc:
             raise SetError(f"The manifest isn't valid JSON: {exc}") from None
         with self._lock:
-            d, meta, _old = self._load(set_id)
+            d, meta, old = self._load(set_id)
             self._check(set_id, meta, base_revision)
             self._validate(d, manifest)
             the_set = _the_set(manifest)
+            setlinks.carry_ids(_the_set(old), the_set)
             the_set["name"] = self._unique_name(check_name(the_set.get("name")),
                                                 exclude=set_id)
             meta = {**meta, "revision": meta["revision"] + 1, "updated": iso(self.clock())}
@@ -872,6 +948,15 @@ def _name_of(the_set: dict) -> str:
     raw = the_set.get("name")
     raw = raw.strip()[:80] if isinstance(raw, str) else ""
     return check_name(raw) if raw else "Set"
+
+
+def _free_folder(name: str, taken: set[str]) -> str:
+    """``name``, numbered if ``taken`` (compared without case) has it; added to it."""
+    folder, n = name, 2
+    while folder.casefold() in taken:
+        folder, n = f"{name} {n}", n + 1
+    taken.add(folder.casefold())
+    return folder
 
 
 def check_ext_or_bin(suffix: str) -> str:

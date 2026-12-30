@@ -862,9 +862,11 @@ COMMANDS: tuple[Command, ...] = (
             "clips named after their tiles, for LeadStinger's File > Import Set.", "GET",
             "/api/sets/{set_id}/lsset",
             params=(Param("set_id", "str", "Set id.", where=PATH, main=True, required=True),
+                    Param("linked", "bool", "Put the sets its actions reach into in the same "
+                          "file, so those actions work in LeadStinger.", default=False),
                     Param("out_dir", "str", "Folder to save into.", where=CLIENT,
                           default=".")),
-            response="file", ui="Sets ▸ Download"),
+            response="file", ui="Sets ▸ Download, With linked sets"),
     Command("sets.new", "Make a new, empty hosted set for the web editor (or sets.edit) to "
             "fill (a taken name gets a number).", "POST", "/api/sets/new",
             params=(Param("name", "str", "The set's name. Default: Set.", where=BODY,

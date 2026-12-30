@@ -5003,10 +5003,11 @@ def create_app(settings: Settings | None = None,
             "ETag": f'"{sha}"', "Cache-Control": "private, max-age=31536000, immutable"})
 
     @app.get("/api/sets/{set_id}/lsset")
-    def sets_download(set_id: str):
-        """The set as a LeadStinger set file, clips named after their tiles."""
+    def sets_download(set_id: str, linked: bool = Query(False)):
+        """The set as a LeadStinger set file, clips named after their tiles; ``linked``: with
+        the sets its actions reach into."""
         try:
-            out, filename = set_store.export(set_id)
+            out, filename = set_store.export(set_id, linked=linked)
         except sets_mod.SetError as exc:
             return _set_error(exc)
         return FileResponse(out, media_type="application/x-leadstinger-set",
