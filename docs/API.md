@@ -204,10 +204,10 @@ resolved stream URLs, so `split_channels` and `backend=mkvmerge` return 400 for
 | GET | `/api/index/file` | The re-index hooks' queue: `{job_id, job, pending, recent, token}`. |
 
 `/api/search` returns `{query, count, matches: [{index, score, text, speaker,
-start, end, start_ts, end_ts, cue_count, machine, link}]}`. The `index` is what you pass back as
+start, end, start_ts, end_ts, cue_count, machine, source, track, sidecar, link}]}`. The `index` is what you pass back as
 `match_index` when clipping. `/api/search/folder` returns `{query, folders,
 files_scanned, not_indexed, changed, changed_files, books_not_searched, still_indexing, capped, count, truncated, matches: [{file, path, score,
-text, speaker, start, end, start_ts, end_ts, cue_count, machine, link}]}`: `limit` is the most matches
+text, speaker, start, end, start_ts, end_ts, cue_count, machine, source, track, sidecar, link}]}`: `limit` is the most matches
 per file (default 5, at most 20); `count` is every match found, `matches` the best 500 of
 them (`truncated` when there were more). `query` is at most 300 characters (422 beyond:
 scoring grows with the square of the query's words, over every indexed line). Hidden folders
@@ -228,6 +228,28 @@ clips-library entries) is a [deep link](#deep-links) to that line, present only 
 `QC_PUBLIC_URL` is set. `machine: true` marks a hit on a [machine transcript](#machine-transcription)
 line; at an equal score a subtitle line ranks first. `machine=exclude` searches the subtitles
 alone, `machine=only` the machine lines alone.
+
+#### Where a line came from
+
+A hit on a library file, from either search, says which subtitles its line came from:
+
+| `source` | Also | The line is from |
+|---|---|---|
+| `"embedded"` | `track`: the subtitle track (`s:N`, a number) | A subtitle track inside the file. |
+| `"sidecar"` | `sidecar`: the subtitle file's name | A subtitle file next to it (`movie.en.srt`). |
+| `"machine"` | | A machine transcript (`machine` is `true`). |
+
+A field that doesn't apply is **left out**, not `null`: `track` is there only for an embedded
+track. Pass it on as `track` to [`POST /api/jellyfin/play`](#now-playing-jellyfin) or
+`POST /api/play/targets/{id}` to have that very track turned on. Hits in YouTube videos and
+audiobooks have none of the three.
+
+A file indexed by an older version has no record of which subtitles were chosen. The server
+then works it out from what it has cached, without reading the media: a sidecar next to the
+file now is the one, else the track whose own cached copy holds the same lines. When neither
+settles it (no such copy, or two tracks with the same lines), its hits have none of the three
+until the file is indexed again (`POST /api/items/subtitles/reindex`, or `index.build --force`
+for a folder). Nothing is re-indexed for this by itself.
 
 #### The line index
 
@@ -1068,7 +1090,7 @@ Design and security: [DESIGN_NOTES.md §18](DESIGN_NOTES.md#18-the-web-app-one-e
 - A request: `{"id", "path", "at", "subtitles", "track", "from"}`. `path` is the file's
   path on the server, under the media roots; `at` seconds into the file; `subtitles` a
   lower-case language code or `null`; `track` the embedded subtitle track (`s:N`) the line
-  was found in, or `null`; `from` who sent it ("LineFinder on iPhone", or the person's
+  was found in (a search hit's `track`), or `null`; `from` who sent it ("LineFinder on iPhone", or the person's
   tailnet name or "QuipClipper" from the web UI). No link and no token: the app gets its
   own with `GET /api/media/link?path=<path>&subtitles=<subtitles>&track=<track>` (its
   `media.link` scope), as for a line it picked itself.
@@ -1181,7 +1203,7 @@ starts.
 **Subtitles on play (M27).** Add `"subtitles": "eng"` (a language code; `en` matches
 Jellyfin's `eng` by prefix, as subtitle languages match elsewhere) to turn that language's
 subtitles on once the file plays, and `"track": 3` to name the embedded subtitle track
-(`s:N`, as in `GET /api/search?track=`) the line was found in. Without `subtitles` nothing
+(`s:N`: a search hit's [`track`](#where-a-line-came-from)) the line was found in. Without `subtitles` nothing
 changes. With it, the server first waits, up to 15 s (asking every 0.5 s), until the
 client is really playing the file. After a play, the file must be its now-playing item,
 not paused, with a position that has moved between two looks. A client lists the file at

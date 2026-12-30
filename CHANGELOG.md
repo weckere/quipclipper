@@ -20,6 +20,16 @@ Every commit on `dev` that changes behaviour adds a line under **Unreleased**;
   (`job.list`), and an open file's Machine transcript row follows it. One you cancelled stays
   cancelled. Requests that can't run any more are dropped with a line in the server's log.
 
+### Search (M27)
+
+- **A search hit says which subtitles its line came from.** Hits of `GET /api/search` and
+  `GET /api/search/folder` (`search.item`, `search.folder`) carry `source` (`embedded`,
+  `sidecar` or `machine`) with `track` (the embedded track's `s:N`) or `sidecar` (the file's
+  name), so an app can have that very track turned on when it plays the line. The CLI prints
+  it after the score, and the web app shows it on hovering over a match's time. Files indexed
+  before get it without being indexed again, except where the cache can't tell which track it
+  was; index such a file again to have it.
+
 ### Changed
 
 - The **Now playing** card on the library home is hidden while nothing is playing on

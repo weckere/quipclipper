@@ -81,11 +81,13 @@ from quipclipper.subtitles import (
     Cancelled,
     at_idle_priority,
     best_track,
+    embedded_source,
     find_sidecar,
     is_machine_sidecar,
     is_text_subtitle,
     list_embedded_tracks,
     load_subtitles,
+    match_source,
     sidecar_language,
 )
 from quipclipper_web import (
@@ -1975,6 +1977,7 @@ def create_app(settings: Settings | None = None,
         machine = _machine_mode(machine)
         vid = youtube_items.parse_ref(path)
         epub_ref, seg = epub_items.parse_ref(path)
+        p = None  # a library file: its hits say which subtitles they came from
         if vid is not None:
             try:
                 cues = yt_store.cues(vid)
@@ -2005,6 +2008,11 @@ def create_app(settings: Settings | None = None,
             min_score=min_score,
             max_span=max_span,
         )
+        source: dict = {}
+        if track is not None:
+            source = embedded_source(track)
+        elif p is not None and any(not m.machine for m in matches):
+            source = sub_cache.source(p)
         return {
             "query": query,
             "count": len(matches),
@@ -2020,6 +2028,7 @@ def create_app(settings: Settings | None = None,
                     "end_ts": format_timestamp(m.end),
                     "cue_count": len(m.cues),
                     "machine": m.machine,  # a machine transcript line (M21)
+                    **(match_source(m, source) if p is not None else {}),
                 }, _item_link(path, sel=(m.start, m.end), track=track))
                 for i, m in enumerate(matches)
             ],
@@ -2377,8 +2386,19 @@ def create_app(settings: Settings | None = None,
         all_hits.sort(key=lambda h: (-h["score"], h.get("machine", False),
                                      -h["_fit"], h["path"], h["start"]))
         shown = all_hits[:FOLDER_MATCHES_MAX]
+        # Which subtitles each came from: looked up for the hits shown alone, the same
+        # way whether the line index or a line-by-line search found them.
+        by_path = {str(x[0]): x for x in videos}
+        sources: dict[str, dict] = {}
         for h in shown:
             del h["_fit"]  # a sort key only, not part of the response
+            if h.get("machine"):
+                h["source"] = "machine"
+            elif (x := by_path.get(h["path"])) is not None:
+                if h["path"] not in sources:
+                    _unless_stopping()
+                    sources[h["path"]] = sub_cache.source(x[0], x[3], x[1], cached)
+                h.update(sources[h["path"]])
             _with_link(h, _item_link(h["path"], sel=(h["start"], h["end"])))
 
         return {

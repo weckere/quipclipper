@@ -978,7 +978,7 @@ async function dialogueSearch(query, folders) {
         `<label class="hit-check"><input type="checkbox" class="search-select" title="Select this line for Clip selected and Bookmark selected" aria-label="Select the line at ${hit.start_ts}" /></label>` +
         `<div class="hit-main" tabindex="0" role="button" title="${previewOn() ? "Show this line in context" : "Open this file in the workspace with the line selected"}">` +
           `<span class="hit-text">${hit.machine ? `${AUTO_CHIP}<span class="visually-hidden">Machine transcript: </span>` : ""}${hit.speaker ? `<span class="hit-speaker">${escapeHtml(hit.speaker)}</span>` : ""}${highlightMatch(hit.text, query)}</span>` +
-          `<span class="hit-time">${hit.start_ts} – ${hit.end_ts}</span>` +
+          hitTimeHtml(hit, "hit-time") +
         `</div>` +
         `<span class="hit-score" title="${SCORE_TITLE}">${hit.score}%</span>` +
         `<div class="hit-actions">` +
@@ -3528,7 +3528,7 @@ async function doSearch(query, { focus = true } = {}) {
       `<span class="result-text">${m.machine ? `${AUTO_CHIP}<span class="visually-hidden">Machine transcript: </span>` : ""}${escapeHtml(m.text)}</span>` +
       `<span class="result-meta">` +
         `<span class="result-score" title="${SCORE_TITLE}">${m.score}%</span>` +
-        `<span>${m.start_ts} – ${m.end_ts}</span>` +
+        hitTimeHtml(m) +
       `</span>`;
     if (playOnHere) {  // Play on… for this match, beside its time
       li.querySelector(".result-meta").insertAdjacentHTML("beforeend",
@@ -3862,6 +3862,14 @@ const SCRIPT_LINE_TITLE = "Click or Enter to play from here; Start / End (S / E)
 // What a search score means (D-041), on every score shown.
 const SCORE_TITLE = "Match score: 100% only when the line holds your words verbatim, in order; below 100 they differ (a typo, a word missing or added); 75% and under, the words in any order";
 const MACHINE_TITLE = "Machine transcript (whisper), not the subtitles: it may be wrong";
+
+/** A search hit's time, with a tooltip saying which subtitles the line came from. */
+function hitTimeHtml(hit, cls) {
+  const from = hit.source === "embedded" ? `From subtitle track s:${hit.track} in the file`
+    : hit.source === "sidecar" ? `From the subtitle file ${hit.sidecar}`
+    : hit.source === "machine" ? MACHINE_TITLE : "";
+  return `<span${cls ? ` class="${cls}"` : ""}${from ? ` title="${escapeHtml(from)}"` : ""}>${hit.start_ts} – ${hit.end_ts}</span>`;
+}
 const AUTO_CHIP = `<span class="auto-chip" aria-hidden="true" title="${MACHINE_TITLE}">auto</span>`;
 
 /** Load cues as JSON and populate the script panel. */

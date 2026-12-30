@@ -251,6 +251,9 @@ fine) and phrases that span two or three subtitles still match.
 Matches under 60 are left out (`--min-score` in the CLI, `min_score` in the API).
 
 - **In a video**, the matches appear in the workspace's **Matches** tab.
+- Hover over a match's time to see which subtitles the line came from: a track in the file
+  (`s:2`), a subtitle file next to it, or a machine transcript. The CLI prints the track or
+  file name after the score.
 - **In a folder or the library**, only **indexed** files are searched (their subtitles are
   cached, so even the whole library takes seconds); the status line says how many files
   weren't, and **Index** on a folder (or [the whole library](#library-index)) includes them. Just after an upgrade it may also

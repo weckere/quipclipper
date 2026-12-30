@@ -665,6 +665,24 @@ pre-indexing (auto-select) is also stored under the concrete track index the
 item view will request, so indexing warms playback and the script view, not just
 search.
 
+**A search hit names its subtitles (D-181 to D-183, 2026-12-30).** The auto-selected entry's head
+records what was selected (`from`: the track's number or the sidecar's name), and a hit
+carries it as `source` with `track` or `sidecar`, so an app can turn on the very track the
+line was found in. A field that doesn't apply is left out rather than null: a client that
+reads a null number as 0 would turn on the first track.
+
+- *Looked up after the search, for the hits returned only* (at most 500), from the cache
+  entry's head. The line index doesn't store it, so its format is unchanged, and a hit is
+  the same whichever path found it.
+- *Entries from before* are worked out from what is at hand: a sidecar always wins
+  auto-selection, so one there now, with the entry current, is the source. Otherwise the
+  dual-keyed copy says which track it was: the one whose stored cues are byte-identical.
+  Two identical copies, or none, leave the hit without the fields until the file is
+  indexed again. The answer is kept in memory and not written back: rewriting the entry would
+  change its mtime, which tells the line index to index it again. Rejected: probing each
+  file (slow on a cold pool, and it says what would be chosen now, not what was) and
+  re-extracting the library.
+
 **Trade-off accepted:** the CLI lost its interactive prompt for the no-English
 multi-track case; it now picks the top-scoring track and **echoes which track it
 auto-selected** (`_resolve` reads `ResolvedSubtitles.track` and prints its

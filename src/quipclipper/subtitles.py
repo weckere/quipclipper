@@ -21,7 +21,7 @@ from pysubs2.exceptions import Pysubs2Error
 from collections import Counter
 
 from quipclipper import idle
-from quipclipper.models import Cue, format_timestamp
+from quipclipper.models import Cue, Match, format_timestamp
 
 # Subtitle/transcript extensions we look for next to a media file, in priority
 # order. ``.json`` covers Podcast Namespace / Whisper-style transcripts (common
@@ -843,6 +843,31 @@ class ResolvedSubtitles:
     cues: list[Cue]
     path: Path | None
     track: int | None = None
+
+    @property
+    def source(self) -> dict:
+        """Where the cues came from, as a search hit's fields (docs/API.md, "Where a line
+        came from"): :func:`embedded_source` or :func:`sidecar_source`, else nothing."""
+        if self.track is not None:
+            return embedded_source(self.track)
+        return sidecar_source(self.path) if self.path is not None else {}
+
+
+def embedded_source(track: int) -> dict:
+    """A hit's fields for a line from the embedded track ``s:track``."""
+    return {"source": "embedded", "track": track}
+
+
+def sidecar_source(path: Path) -> dict:
+    """A hit's fields for a line from the subtitle file ``path``. A byte of its name that
+    isn't UTF-8 becomes ``?``: the name goes into JSON."""
+    return {"source": "sidecar", "sidecar": path.name.encode("utf-8", "replace").decode()}
+
+
+def match_source(match: Match, source: dict) -> dict:
+    """The source fields of one search hit: a machine transcript's line says so, any other
+    came from ``source``, the subtitles searched."""
+    return {"source": "machine"} if match.machine else source
 
 
 def resolve_subtitles(

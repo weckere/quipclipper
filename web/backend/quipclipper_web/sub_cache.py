@@ -21,6 +21,13 @@ A file with no usable subtitles (no sidecar, and no embedded text track) gets a
 ``.nosubs`` marker under the same mtime-based key, so the folder index can tell
 "nothing to index" from "not indexed yet". Adding a sidecar or remuxing in a
 track changes the key, which retires the marker on its own.
+
+Where the lines came from
+-------------------------
+The head of an entry for the auto-selected subtitles also records which ones were
+selected (``from``: an embedded track's number or a sidecar's name), so a search hit can
+say so. For an entry written before that, :meth:`SubtitleCache.source` works it out from
+what is at hand, without a probe or an extraction, and never rewrites the entry.
 """
 
 from __future__ import annotations
@@ -36,7 +43,8 @@ from pathlib import Path
 
 from quipclipper.models import Cue
 from quipclipper.subtitles import (
-    find_sidecar, is_text_subtitle, list_embedded_tracks, resolve_subtitles,
+    embedded_source, find_sidecar, is_text_subtitle, list_embedded_tracks,
+    resolve_subtitles, sidecar_source,
 )
 
 _ENTRY_GLOBS = ("*.json", "*.nosubs")
@@ -45,6 +53,8 @@ _ENTRY_GLOBS = ("*.json", "*.nosubs")
 _HEAD = 4096
 _VIDEO_PREFIX = '{"video": '
 _TRACK_PREFIX = ', "track": '
+_FROM_PREFIX = ', "from": '
+_CUES_KEY = b'"cues": '  # never inside a path or a name: JSON escapes their quotes
 # The explicit tracks tried for an entry that doesn't record its track (older ones).
 _GUESS_TRACKS = tuple(str(t) for t in range(16))
 
@@ -65,6 +75,8 @@ class SubtitleCache:
         # video path -> the mtime of its subtitle source as last read from the disk, for
         # a big folder search that lists the files but doesn't stat each again (M27).
         self._seen_mtime: dict[str, float] = {}
+        # entry name -> its source, for older entries that don't record it (see source).
+        self._derived: dict[str, dict] = {}
         self._dir.mkdir(parents=True, exist_ok=True)
         # Server-wide subtitle-language preference (B14) used when auto-selecting
         # (track is None). Kept fixed so the "auto" cache key stays consistent
@@ -182,6 +194,59 @@ class SubtitleCache:
     def read_entry(self, name: str) -> list[Cue] | None:
         """The cues of the entry called ``name`` (from :meth:`index_entry`), or None."""
         return self._read(self._dir / name)
+
+    def source(self, video: Path, entry: str | None = None,
+               siblings: list[Path] | None = None,
+               names: set[str] | None = None) -> dict:
+        """Which subtitles ``video``'s auto-selected cues came from, as a search hit's
+        fields (:attr:`quipclipper.subtitles.ResolvedSubtitles.source`), or ``{}`` when
+        that isn't known. ``entry``, ``siblings`` and ``names``: as :meth:`index_entry`
+        gives and takes them. Never probes or extracts."""
+        if entry is None:
+            entry = self.index_entry(video, siblings, names)[1]
+            if entry is None:
+                return {}
+        stored = self._stored_source(self._dir / entry)
+        if stored is not None:
+            return stored
+        got = self._derived.get(entry)
+        if got is None:
+            got = self._derive_source(video, entry, siblings, names)
+            if got:  # not kept when unknown: opening the file may settle it
+                self._derived[entry] = got
+        return got
+
+    def _derive_source(self, video: Path, entry: str, siblings: list[Path] | None,
+                       names: set[str] | None) -> dict:
+        """:meth:`source` for an entry written before its head recorded it. A sidecar is
+        always selected first, so one there now, with the entry current, is the source.
+        Else it was an embedded track, whose cues were stored under its number too: the
+        one copy with the same cues says which. Two tracks with the same cues can't be
+        told apart, so they give nothing."""
+        try:
+            sidecar = find_sidecar(video, self._default_langs, siblings)
+            if sidecar is not None:
+                return sidecar_source(sidecar)
+            mtime = self._seen_mtime.get(str(video))
+            if mtime is None:
+                mtime = self._source_mtime(video, siblings)
+            if self._key_at(video, mtime) + ".json" != entry:
+                return {}  # the subtitles changed since
+            keys = {int(t): self._key_at(video, mtime, t) + ".json" for t in _GUESS_TRACKS}
+            copies = {t: n for t, n in keys.items()
+                      if (n in names if names is not None else (self._dir / n).exists())}
+            if not copies:
+                return {}
+            cues = self._raw_cues(self._dir / entry)
+            same = [t for t, n in copies.items() if self._raw_cues(self._dir / n) == cues]
+        except OSError:
+            return {}
+        return embedded_source(same[0]) if cues and len(same) == 1 else {}
+
+    @staticmethod
+    def _raw_cues(cache_file: Path) -> bytes:
+        """An entry's cues as written, unparsed."""
+        return cache_file.read_bytes().partition(_CUES_KEY)[2]
 
     def auto_entries(self, stopped: Callable[[], bool] = lambda: False) -> list[Path]:
         """Every entry that may hold a file's auto-selected subtitles (the ones search
@@ -367,13 +432,15 @@ class SubtitleCache:
             return None
 
     def _write(self, cp: Path, video: Path, cues: list[Cue],
-               track: int | None = None) -> None:
+               track: int | None = None, source: dict | None = None) -> None:
         """Atomically write cues to a cache path (temp file + rename). The head records
-        the video and the track key, so :meth:`_changed` can rebuild any track's key."""
+        the video and the track key, so :meth:`_changed` can rebuild any track's key, and
+        for the auto-selected subtitles their ``source`` (see :meth:`source`)."""
         payload = json.dumps(
             {
                 "video": str(video),
                 "track": "auto" if track is None else str(track),
+                **({"from": source} if source else {}),
                 "cues": [
                     {"index": c.index, "start": c.start, "end": c.end, "text": c.text,
                      "speaker": c.speaker}
@@ -435,7 +502,8 @@ class SubtitleCache:
                     subs=None, video=video, track=track, langs=self._default_langs,
                 )
                 cues = resolved.cues
-                self._write(cp, video, cues, track)
+                self._write(cp, video, cues, track,
+                            source=resolved.source if track is None else None)
 
                 # Dual-key: when auto-selecting (track is None), also store under
                 # the concrete track index that auto-selection landed on.  That way
@@ -477,19 +545,32 @@ class SubtitleCache:
     def _stored_track(self, cache_file: Path) -> str | None:
         """The track key an entry's head records (``"auto"`` or a stream index), or None
         for an entry written before it was recorded."""
+        tkey = self._stored_head(cache_file)[0]
+        return tkey if isinstance(tkey, str) else None
+
+    def _stored_source(self, cache_file: Path) -> dict | None:
+        """The source an entry's head records (see :meth:`source`), or None for an entry
+        written before it was recorded."""
+        source = self._stored_head(cache_file)[1]
+        return source if isinstance(source, dict) else None
+
+    @staticmethod
+    def _stored_head(cache_file: Path) -> tuple[object, object]:
+        """The ``track`` and ``from`` an entry's head records, None for one it lacks."""
+        out: list[object] = [None, None]
         try:
             with open(cache_file, "rb", buffering=0) as fh:
                 head = fh.read(_HEAD).decode("utf-8", "ignore")
-            if not head.startswith(_VIDEO_PREFIX):
-                return None
-            dec = json.JSONDecoder()
-            _, end = dec.raw_decode(head, len(_VIDEO_PREFIX))
-            if not head.startswith(_TRACK_PREFIX, end):
-                return None
-            tkey, _ = dec.raw_decode(head, end + len(_TRACK_PREFIX))
+            if head.startswith(_VIDEO_PREFIX):
+                dec = json.JSONDecoder()
+                _, end = dec.raw_decode(head, len(_VIDEO_PREFIX))
+                for i, prefix in enumerate((_TRACK_PREFIX, _FROM_PREFIX)):
+                    if not head.startswith(prefix, end):
+                        break
+                    out[i], end = dec.raw_decode(head, end + len(prefix))
         except (OSError, json.JSONDecodeError):
-            return None
-        return tkey if isinstance(tkey, str) else None
+            pass
+        return out[0], out[1]
 
     def _sweep_stale(self, video: Path) -> int:
         """Remove cache entries for *video* keyed on a *different* source mtime.

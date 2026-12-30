@@ -91,6 +91,7 @@ from quipclipper.subtitles import (
     at_idle_priority,
     list_embedded_tracks,
     list_streams,
+    match_source,
     resolve_subtitles,
 )
 from quipclipper.transcribe import OFF_REASON as STT_OFF
@@ -159,13 +160,15 @@ def _echo_match(rank: int, m: Match) -> None:
     typer.echo(f"      {AUTO_MARK if m.machine else ''}{m.text}")
 
 
-def _match_dict(rank: int, m: Match) -> dict:
-    """A local match in the same shape the server's search returns."""
+def _match_dict(rank: int, m: Match, source: Optional[dict]) -> dict:
+    """A local match in the same shape the server's search returns. ``source``: the
+    subtitles searched (ResolvedSubtitles.source), None for a book."""
     return {
         "index": rank, "score": round(m.score, 1), "text": m.text,
         "start": m.start, "end": m.end,
         "start_ts": m.cues[0].start_ts, "end_ts": m.cues[-1].end_ts,
         "cue_count": len(m.cues), "machine": m.machine,
+        **(match_source(m, source) if source is not None else {}),
     }
 
 
@@ -195,19 +198,15 @@ def _resolve(
     return resolved
 
 
-def _local_cues(subs: Optional[Path], video: Optional[Path], track: Optional[int], langs,
-                machine: str = "include") -> list:
+def _local_sources(subs: Optional[Path], video: Optional[Path], track: Optional[int], langs,
+                   machine: str = "include") -> tuple[list, Optional[ResolvedSubtitles]]:
     """A local file's cues for search: its subtitles, with the machine transcript lines
     (this machine's transcript store, and a ….whisper.srt copy next to the file) mixed
     in, left out, or alone. A file with only a transcript has no subtitles to resolve.
-    While transcription is off (D-053) machine lines are always left out."""
-    return _local_sources(subs, video, track, langs, machine)[0]
+    While transcription is off (D-053) machine lines are always left out.
 
-
-def _local_sources(subs: Optional[Path], video: Optional[Path], track: Optional[int], langs,
-                   machine: str = "include") -> tuple[list, Optional[ResolvedSubtitles]]:
-    """``_local_cues``, and the subtitles they came from (None when there are none): a clip
-    embeds those alone, never a machine line."""
+    With them, the subtitles they came from (None when there are none): a clip embeds
+    those alone, never a machine line, and a search hit names them."""
     from quipclipper import transcribe as tr
 
     if not stt_enabled():
@@ -357,6 +356,14 @@ def _fmt_entries(data: dict) -> None:
         typer.echo(f"{icon} {e.get('name', '')}{state}  {typer.style(e.get('path', ''), dim=True)}")
 
 
+def _hit_source(m: dict) -> str:
+    """Which subtitles a hit's line came from, for its heading ("" when it doesn't say, or
+    for a machine line, which is marked in its text)."""
+    if m.get("source") == "embedded":
+        return f"  s:{m.get('track')}"
+    return f"  {m.get('sidecar')}" if m.get("source") == "sidecar" else ""
+
+
 def _fmt_matches(data: dict) -> None:
     matches = data.get("matches") or []
     # What a folder search left out, said first: most of all when it found nothing.
@@ -382,7 +389,8 @@ def _fmt_matches(data: dict) -> None:
         where = f"{m['file']}  " if m.get("file") else ""
         typer.echo(f"[{m.get('index', '?')}] {where}"
                    f"{typer.style(m.get('start_ts', ''), fg='cyan')}–{m.get('end_ts', '')}  "
-                   f"(score {m.get('score', 0):.0f})")
+                   f"(score {m.get('score', 0):.0f})"
+                   f"{typer.style(_hit_source(m), dim=True)}")
         typer.echo(f"      {AUTO_MARK if m.get('machine') else ''}{m.get('text', '')}")
 
 
@@ -896,12 +904,15 @@ def search_cmd(
                 f"({len(book.chapters)} chapters, {len(book.cues)} cues)"
             )
         cues = to_cues(book.cues)
+        source = None
     else:
-        cues = _local_cues(subs, video, track, langs or c.settings.get("sub_langs"), machine)
+        cues, resolved = _local_sources(subs, video, track,
+                                        langs or c.settings.get("sub_langs"), machine)
+        source = resolved.source if resolved else {}
     matches = search(query, cues, limit=limit, min_score=min_score, max_span=max_span)
     if c.json:
         typer.echo(_dump({"query": query, "count": len(matches),
-                          "matches": [_match_dict(i, m) for i, m in enumerate(matches)]}))
+                          "matches": [_match_dict(i, m, source) for i, m in enumerate(matches)]}))
         if not matches:
             raise typer.Exit(code=1)
         return

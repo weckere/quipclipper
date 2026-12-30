@@ -1,3 +1,4 @@
+import json
 from pathlib import Path
 
 import pytest
@@ -462,6 +463,31 @@ def test_browse_listing_marks_the_dialogue_index(capsys):
     lines = capsys.readouterr().out.splitlines()
     assert "[indexed]" in lines[1] and "[no subs]" in lines[2]
     assert "[" not in lines[0] and "[" not in lines[3]
+
+
+def test_search_hits_name_the_subtitles_they_came_from(tmp_path, monkeypatch, capsys):
+    v = tmp_path / "movie.mkv"
+    v.write_bytes(b"")
+    srt = tmp_path / "movie.en.srt"
+    srt.write_text("1\n00:00:01,000 --> 00:00:02,000\nMake it so.\n")
+
+    def hit():
+        out = runner.invoke(cli.app, ["--json", "search", "make it so", "-v", str(v)]).stdout
+        got = json.loads(out)["matches"][0]
+        return {k: got[k] for k in ("source", "track", "sidecar") if k in got}
+
+    assert hit() == {"source": "sidecar", "sidecar": "movie.en.srt"}
+    cue = Cue(index=0, start=1.0, end=2.0, text="Make it so.")
+    monkeypatch.setattr(cli, "_resolve", lambda *a, **k: ResolvedSubtitles([cue], None, 3))
+    assert hit() == {"source": "embedded", "track": 3}
+
+    row = {"file": "movie.mkv", "text": "Make it so.", "score": 100}
+    cli._fmt_matches({"matches": [
+        {**row, "source": "embedded", "track": 3},
+        {**row, "source": "sidecar", "sidecar": "movie.en.srt"},
+        {**row, "source": "machine", "machine": True}, row]})
+    heads = [x for x in capsys.readouterr().out.splitlines() if x.startswith("[")]
+    assert [x.split("(score 100)")[1] for x in heads] == ["  s:3", "  movie.en.srt", "", ""]
 
 
 def test_folder_search_says_what_it_left_out_even_with_no_matches(capsys):
