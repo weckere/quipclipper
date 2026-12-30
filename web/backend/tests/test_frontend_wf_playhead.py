@@ -2,7 +2,7 @@
 
 **Playhead** (or P) centres the view on the playhead at the current zoom. While playing,
 the view still turns a page when the playhead runs off its right edge; there is no
-continuous follow mode (wiz tried one and chose page turns). There's no JS runtime in the
+continuous follow mode (one was tried; page turns read better). There's no JS runtime in the
 tests, so these read ``app.js`` and ``index.html``.
 """
 

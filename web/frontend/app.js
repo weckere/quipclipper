@@ -226,7 +226,7 @@ function showItem() {
 //   #/sets   #/sets/<id>                   the hosted LeadStinger sets, one in the editor (M28)
 // Each view's section in index.html lists its routes in data-route, and
 // test_frontend_routes.py checks this table against them. The server builds the same
-// links for the CLI and Hermes (web/backend/quipclipper_web/deeplinks.py): keep the encoders
+// links for the CLI and other agents (web/backend/quipclipper_web/deeplinks.py): keep the encoders
 // in step. Paths aren't checked here; the API refuses a bad one and the view falls back.
 const ROUTES = {
   library: "browser",

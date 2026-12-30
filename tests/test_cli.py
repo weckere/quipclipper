@@ -378,7 +378,7 @@ def test_clip_audio_format_passes_codec_to_cut_clip(tmp_path, monkeypatch):
 
 
 def _sess(i, device, path="/m/a.mkv", **kw):
-    return {"id": i, "device": device, "user": "wiz", "client": "Jellyfin Android TV",
+    return {"id": i, "device": device, "user": "alex", "client": "Jellyfin Android TV",
             "title": "T", "path": path, "note": None if path else "Not in the library.", **kw}
 
 

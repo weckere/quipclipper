@@ -1,6 +1,6 @@
 """Who sent a request: the address and, behind Tailscale serve, the tailnet user.
 
-The pairing banner and Settings ▸ Connected apps show it ("From ericwecker@example.com,
+The pairing banner and Settings ▸ Connected apps show it ("From alex@example.com,
 100.101.102.103"), and the pairing rate limit counts by its address.
 
 Only a trusted proxy can say who the caller is. The bundled nginx sends ``X-Real-IP``

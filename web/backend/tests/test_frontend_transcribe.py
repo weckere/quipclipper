@@ -344,12 +344,12 @@ def _html() -> str:
 
 
 def test_the_transcript_bar_is_one_slim_row_until_opened():
-    # wiz: the bar took three script lines' worth of space for something rarely needed.
+    # The bar took three script lines' worth of space for something rarely needed.
     html = _html()
     bar = html[html.index('id="stt-bar"'):html.index("<!-- The dialogue cues. -->")]
     head = bar[bar.index('class="stt-head"'):bar.index('id="stt-body"')]
     # The slim row: a disclosure button, the state in a few words, and a job's progress or
-    # the last message with Cancel. Everything else is in the body, open by default (wiz,
+    # the last message with Cancel. Everything else is in the body, open by default (since
     # 2026-11-27: the transcribe button shows without a click).
     assert re.search(r'<button[^>]*id="stt-toggle"[^>]*aria-expanded="true"[^>]*aria-controls="stt-body"', head)
     assert 'id="stt-summary"' in head and 'id="stt-job"' in head and 'id="stt-cancel"' in head
@@ -366,7 +366,7 @@ def test_the_transcript_bar_is_one_slim_row_until_opened():
     css = (FRONTEND / "styles.css").read_text()
     assert re.search(r"\.stt-head \{[^}]*flex-wrap: nowrap", css)
     assert re.search(r"\.stt-summary, \.stt-job-text \{[^}]*text-overflow: ellipsis", css)
-    # Never squeezed over the script: the pane is a flex column (wiz's Bambi screenshot).
+    # Never squeezed over the script: the pane is a flex column (seen with a long film).
     assert re.search(r"\.ws-side \.stt-bar \{[^}]*flex-shrink: 0", css)
 
 

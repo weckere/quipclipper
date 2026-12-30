@@ -220,7 +220,7 @@ def _env(fake, tmp_path, root, **extra) -> dict[str, str]:
 
 def _session(**over) -> dict:
     s = {
-        "Id": "sess1", "UserName": "wiz", "DeviceName": "Living room TV",
+        "Id": "sess1", "UserName": "alex", "DeviceName": "Living room TV",
         "Client": "Jellyfin Android TV",
         "NowPlayingItem": {
             "Id": "item1", "Name": "The Best of Both Worlds", "SeriesName": "Star Trek TNG",
@@ -284,7 +284,7 @@ def test_map_path_longest_prefix_on_whole_components():
 
 def test_sessions_maps_the_path_and_reports_the_playhead(fake, tmp_path, media):
     root, ep = media
-    fake.sessions = [_session(), {"Id": "idle", "UserName": "wiz", "DeviceName": "Phone"}]
+    fake.sessions = [_session(), {"Id": "idle", "UserName": "alex", "DeviceName": "Phone"}]
     resp = _client(_env(fake, tmp_path, root)).get("/api/jellyfin/sessions")
     assert resp.status_code == 200, resp.text
     (s,) = resp.json()["sessions"]  # the idle session (nothing playing) is left out
@@ -887,7 +887,7 @@ NOW = datetime.now(timezone.utc)
 def _client_session(id, device, client, *, remote=True, media=("Audio", "Video"),
                     ago=30, **over) -> dict:
     """A session with nothing playing, as Jellyfin lists a connected client."""
-    s = {"Id": id, "UserName": "wiz", "DeviceName": device, "Client": client,
+    s = {"Id": id, "UserName": "alex", "DeviceName": device, "Client": client,
          "SupportsRemoteControl": remote, "PlayableMediaTypes": list(media),
          "LastActivityDate": _iso(NOW - timedelta(seconds=ago))}
     s.update(over)
@@ -979,8 +979,8 @@ def test_play_names_a_client_by_part_of_its_name(fake, tmp_path, known):
     c = _playing(_client(_env(fake, tmp_path, root)))
     r = c.post("/api/jellyfin/play", json={"session": "firefox", "path": str(ep)})
     assert r.status_code == 200 and r.json()["session"] == "web"
-    # "wiz" is every session's user: two controllable ones match, so it asks which.
-    r = c.post("/api/jellyfin/play", json={"session": "wiz", "path": str(ep)})
+    # "alex" is every session's user: two controllable ones match, so it asks which.
+    r = c.post("/api/jellyfin/play", json={"session": "alex", "path": str(ep)})
     assert r.status_code == 400 and "tv = BRAVIA" in r.json()["detail"]
 
 
@@ -1330,12 +1330,12 @@ def test_cli_play_prints_what_it_did(fake, known, tmp_path, monkeypatch, capsys)
           "at": 3700})
     cli._FORMATTERS["jellyfin.sessions"]({"sessions": [
         {**_session(), "id": "infuse", "device": "Apple TV", "client": "Infuse-Library",
-         "user": "wiz", "idle": True, "can_play": False,
+         "user": "alex", "idle": True, "can_play": False,
          "control_note": "This app doesn't take remote control from Jellyfin."}]})
     out = capsys.readouterr().out.splitlines()
     assert out[0] == "Playing The Best of Both Worlds on BRAVIA (Android TV) at 1:02"
     assert out[1] == "Seeked X on Firefox (Jellyfin Web) at 1:01:40"
-    assert out[2].startswith("infuse  Apple TV (Infuse-Library, wiz)  idle, can't be controlled")
+    assert out[2].startswith("infuse  Apple TV (Infuse-Library, alex)  idle, can't be controlled")
 
 
 def test_wholphin_and_api_key_sessions(fake, tmp_path, known):
@@ -1345,7 +1345,7 @@ def test_wholphin_and_api_key_sessions(fake, tmp_path, known):
     fake.sessions = [
         _client_session("wh", "SONY XR-65X90CK", "Wholphin", media=("Video",),
                         SupportedCommands=["DisplayMessage", "SendString"]),
-        _client_session("hermes", "Jellyfin Server", "Hermes", remote=False, media=(),
+        _client_session("script", "Jellyfin Server", "Some script", remote=False, media=(),
                         UserName=None),
     ]
     c = _playing(_client(_env(fake, tmp_path, root)))

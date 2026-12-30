@@ -76,7 +76,7 @@ def test_index_html_has_no_duplicate_ids():
 def test_hls_js_leaves_our_subtitle_track_alone():
     """hls.js's text-track controllers clear the cues of every labelled text track on attach,
     manifest load and detach, so a <track> whose VTT loaded before hls.js attached showed no
-    subtitles (Firefox on deckhand, 2026-10-19). The player must build hls.js without them."""
+    subtitles (Firefox on a Linux desktop, 2026-10-19). The player must build hls.js without them."""
     js = (FRONTEND / "app.js").read_text()
     calls = re.findall(r"new window\.Hls\((.*?)\)", js, re.S)
     assert calls, "app.js no longer constructs hls.js; move this guard with it"

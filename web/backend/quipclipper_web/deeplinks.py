@@ -3,7 +3,7 @@
 The frontend routes on the URL's fragment, so a link is the public base URL plus
 ``#/<view>?<params>``. The browser builds the same links itself (``routeHash`` in
 app.js); this is the copy for everything that isn't a browser: the ``link`` field on
-search hits, bookmarks and clips, and ``item.link`` for the CLI and Hermes. Keep the
+search hits, bookmarks and clips, and ``item.link`` for the CLI and other agents. Keep the
 two encoders in step: values are percent-encoded like JavaScript's
 ``encodeURIComponent``, except ``/`` and ``:``, which a fragment may hold as they are
 (so a path stays readable), and times are seconds with at most three decimals.

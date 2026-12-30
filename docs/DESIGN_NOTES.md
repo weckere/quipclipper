@@ -1000,7 +1000,7 @@ ahead and every cut kept on disk under the state dir:
   stream attaches, so it is made again on `loadedmetadata`.
 - *Why fMP4,* not MPEG-TS like the start links: Safari plays HEVC over HLS only in fMP4.
 
-Measured on wizrock against the live library (2026-11-27): the line's segment is ready
+Measured on the production server against a real library (2026-11-27): the line's segment is ready
 ~1 s after the playlist is asked for (stream copy) and 1.4–3 s with `venc=1` (software
 H.264); a seek elsewhere takes the same. hls.js puts the element's clock one B-frame delay
 (~0.08 s) after the file's, as it maps its timeline from a segment's decode time.
@@ -1081,7 +1081,7 @@ way LeadStinger arranges its own board, without a model of a tile:
   with LeadStinger's default (gentle, t²) fade curve; media are cached by name, since a name
   never changes what it holds.
 
-*Alternatives considered:* a wasm build of LeadStinger's UI (wiz chose JavaScript), save on
+*Alternatives considered:* a wasm build of LeadStinger's UI (JavaScript was chosen), save on
 every change, a server-side `move`/`trim` API (more routes for what one manifest write does),
 and a CLI made of many small commands instead of one `sets.edit` with the editor's own
 operations.

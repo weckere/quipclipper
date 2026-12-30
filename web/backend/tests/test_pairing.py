@@ -201,8 +201,8 @@ def test_the_request_shows_where_it_came_from(tmp_path):
 
 # --- who is asking (quipclipper_web.caller) ------------------------------------------------
 
-TS = {"X-Real-IP": "100.116.110.76", "Tailscale-User-Login": "wiz@example.com",
-      "Tailscale-User-Name": "Wiz Example"}
+TS = {"X-Real-IP": "100.101.102.103", "Tailscale-User-Login": "alex@example.com",
+      "Tailscale-User-Name": "Alex Example"}
 
 
 def _asked(c: TestClient) -> dict:
@@ -215,12 +215,12 @@ def test_behind_tailscale_serve_the_request_names_the_tailnet_user(tmp_path):
     _start(c, **TS)
     row = _asked(c)
     assert (row["address"], row["user"], row["user_name"]) == (
-        "100.116.110.76", "wiz@example.com", "Wiz Example")
+        "100.101.102.103", "alex@example.com", "Alex Example")
     # Allowed, the app keeps who asked for it: Connected apps shows it.
     c.post(f"/api/pair/{row['id']}/approve", headers=CSRF)
     (app,) = c.get("/api/clients").json()["clients"]
     assert (app["address"], app["user"], app["user_name"]) == (
-        "100.116.110.76", "wiz@example.com", "Wiz Example")
+        "100.101.102.103", "alex@example.com", "Alex Example")
 
 
 def test_a_direct_caller_cannot_say_who_it_is(tmp_path):
@@ -242,7 +242,7 @@ def test_a_spoofed_address_does_not_dodge_the_rate_limit(tmp_path):
 def test_trusted_proxies_are_configurable(tmp_path):
     c = _client(tmp_path, peer="172.18.0.5", QC_FORWARDED_ALLOW_IPS="172.18.0.0/16, ::1")
     _start(c, **TS)
-    assert _asked(c)["user"] == "wiz@example.com"
+    assert _asked(c)["user"] == "alex@example.com"
     # Loopback is no longer trusted once the list leaves it out.
     c = _client(tmp_path / "b", QC_FORWARDED_ALLOW_IPS="172.18.0.0/16")
     _start(c, **TS)
@@ -257,7 +257,7 @@ def test_the_proxy_secret_vouches_for_any_peer(tmp_path):
     c.headers["X-Quip-Proxy-Secret"] = "s3cret"
     _start(c, **TS)
     row = _asked(c)
-    assert (row["address"], row["user"]) == ("100.116.110.76", "wiz@example.com")
+    assert (row["address"], row["user"]) == ("100.101.102.103", "alex@example.com")
 
 
 def test_forwarded_names_are_plain_text(tmp_path):
@@ -308,7 +308,7 @@ def test_ipv6_peers(tmp_path):
     assert caller.caller(v6, "fe80::1", nets)["user"] == ""
     c = _client(tmp_path, peer="fd00::5", QC_FORWARDED_ALLOW_IPS="fd00::/8")
     _start(c, **TS)
-    assert (_asked(c)["address"], _asked(c)["user"]) == ("100.116.110.76", "wiz@example.com")
+    assert (_asked(c)["address"], _asked(c)["user"]) == ("100.101.102.103", "alex@example.com")
 
 
 def test_the_docker_app_image_trusts_only_private_ranges():
@@ -320,7 +320,7 @@ def test_the_docker_app_image_trusts_only_private_ranges():
     nets = caller.parse_networks(value)
     for peer in ("172.18.0.3", "10.1.2.3", "192.168.5.4", "fd12::3"):
         assert caller.trusted(peer, nets), peer
-    for peer in ("100.116.110.76", "8.8.8.8", "2001:db8::1", "127.0.0.1"):
+    for peer in ("100.101.102.103", "8.8.8.8", "2001:db8::1", "127.0.0.1"):
         assert not caller.trusted(peer, nets), peer
 
 
@@ -791,11 +791,11 @@ def test_a_scoped_request_shows_its_scopes_and_who_asked(tmp_path):
     req = _start(c, {"name": "Jellyfin", "host": "tv", "scopes": ["index.file"]}, **TS).json()
     row = _asked(c)
     assert (row["scopes"], row["user"], row["address"]) == (
-        ["index.file"], "wiz@example.com", "100.116.110.76")
+        ["index.file"], "alex@example.com", "100.101.102.103")
     c.post(f"/api/pair/{req['id']}/approve", headers=CSRF)
     (app,) = c.get("/api/clients").json()["clients"]
     assert (app["scopes"], app["user"], app["user_name"], app["address"]) == (
-        ["index.file"], "wiz@example.com", "Wiz Example", "100.116.110.76")
+        ["index.file"], "alex@example.com", "Alex Example", "100.101.102.103")
 
 
 def test_the_gate_check_applies_a_scoped_tokens_scopes_to_the_request_it_asks_about(tmp_path):
