@@ -19,7 +19,14 @@ results are the same as scoring every cue.
 - **Built for an existing cache without extracting anything:** :meth:`LineIndex.backfill`
   reads the entries already on disk, one at a time, on a thread of its own after the
   server starts, and resumes after a restart (an entry in the index is skipped). An
-  entry it hasn't reached yet is searched the old way, so results never depend on it.
+  entry it hasn't reached yet is searched the old way when a search has few of them
+  (``WHOLE_MAX``); a search with more leaves them out and says how many, since scoring
+  thousands of files whole takes minutes and holds the interpreter lock the backfill
+  needs.
+- **Stops at once:** setting :attr:`LineIndex.stopping` (the server's SIGTERM) ends the
+  backfill after the entry it is on, a search with :class:`Stopping`, and
+  :meth:`LineIndex.close` the worker processes. What the backfill had not finished is
+  dropped whole and done again at the next start.
 - **Never in the way:** any SQLite error leaves the index out (the search scores those
   files the old way); a file from another schema version is rebuilt.
 """
@@ -67,6 +74,16 @@ BULK_CHUNK = 2000
 # (LineIndex.search); a smaller one in the server's own.
 PARALLEL_MIN = 2000
 WORKERS = 4
+# While the backfill runs, a search scores at most this many files whole (~9 ms each); with
+# more to score it leaves them out (see the server's folder search).
+WHOLE_MAX = 200
+# SQLite asks whether to stop after this many of its steps while a chunk is moved in.
+_STOP_STEPS = 100_000
+
+
+class Stopping(Exception):
+    """The server is shutting down: the search was given up."""
+
 
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
@@ -221,6 +238,10 @@ class LineIndex:
         self._by_len: dict[int, list[str]] = {}
         self._next_id = 1
         self._pool: ProcessPoolExecutor | None = None
+        # Its own lock: ``_lock`` is held for as long as a backfill chunk takes to move in.
+        self._pool_lock = threading.RLock()
+        # Set it (safe in a signal handler) to stop the backfill and every search.
+        self.stopping = threading.Event()
         self.status: dict[str, Any] = {"state": "idle", "done": 0, "total": 0,
                                        "added": 0, "removed": 0, "started": None,
                                        "finished": None, "error": None}
@@ -286,6 +307,11 @@ class LineIndex:
     @property
     def usable(self) -> bool:
         return not self._broken
+
+    @property
+    def building(self) -> bool:
+        """The backfill is running."""
+        return self.status["state"] == "building"
 
     def names(self) -> set[str]:
         """The entries in the index."""
@@ -406,21 +432,32 @@ class LineIndex:
         that it lacks or holds at another stamp (``read`` gives an entry's cues, or None
         when it is gone or unreadable) and drop what it holds that the cache no longer
         has. Resumable: what it finished stays. ``pause()`` runs between entries, so
-        request threads get the interpreter lock. Progress is in :attr:`status`.
+        request threads get the interpreter lock. Progress is in :attr:`status`. It stops
+        after the entry it is on once ``stop`` or :attr:`stopping` is set.
 
         Many entries at once (the first run on a big cache) go in by chunks of
         ``BULK_CHUNK``: staged in a table written in order, then moved into ``posting``
         sorted by word. Adding them one by one rewrites a page of every word's postings
-        for every entry, ~900 pages an entry, which made the first run disk-bound."""
+        for every entry, ~900 pages an entry, which made the first run disk-bound. A
+        chunk goes in whole, in one transaction, or not at all: stopped part-way, its
+        entries are still missing from the index and the next run does them again."""
         st = self.status
         st.update(state="building", done=0, total=0, added=0, removed=0,
                   started=time.time(), finished=None, error=None)
-        stopped = (lambda: False) if stop is None else stop.is_set
+
+        def stopped() -> bool:
+            return self.stopping.is_set() or (stop is not None and stop.is_set())
+
         try:
             files = entries()
+            if stopped():  # the listing may have been cut short: nothing to go by
+                st["state"] = "stopped"
+                return st
             on_disk = {f.name for f in files}
             todo = []
             for f in files:
+                if stopped():
+                    break
                 try:
                     stamp = f.stat().st_mtime_ns
                 except OSError:
@@ -500,40 +537,56 @@ class LineIndex:
                 staged.append((f, eid, had, len(cues), stamp))
                 pause()
             with self._lock:
-                conn.commit()
+                conn.commit()  # the new words too, so they stay right if the move doesn't
+                if stopped():
+                    return  # moving the chunk takes a while: the next run redoes it
                 # Leave out what changed since it was read: indexed anew, or deleted.
                 keep, drop = [], []
                 for item in staged:
                     f, eid, had = item[:3]
                     (keep if self._stamp(f.name) == had and f.exists() else drop).append(item)
-                with conn:
-                    for f, eid, had, _, _ in keep:
-                        if had is not None:
-                            self._delete(conn, f.name)  # the version it replaces
-                    for k in range(0, len(drop), 500):
-                        ids = [d[1] for d in drop[k:k + 500]]
-                        marks = ",".join("?" * len(ids))
-                        conn.execute(f"DELETE FROM stage WHERE entry IN ({marks})", ids)
-                        conn.execute(f"DELETE FROM stage_entry WHERE id IN ({marks})", ids)
-                        conn.execute(f"DELETE FROM stage_cues WHERE entry IN ({marks})", ids)
-                    conn.execute("INSERT INTO entry (id, name, cues, stamp, words, starts) "
-                                 "SELECT id, name, cues, stamp, words, starts FROM stage_entry")
-                    conn.execute("INSERT INTO posting (word, entry, cues, place) SELECT word, "
-                                 "entry, cues, place FROM stage ORDER BY word, entry")
-                    conn.execute("INSERT INTO cues SELECT entry, data FROM stage_cues")
-                    conn.execute("DELETE FROM stage")
-                    conn.execute("DELETE FROM stage_entry")
-                    conn.execute("DELETE FROM stage_cues")
+                # A stop interrupts the statement it is in; the transaction rolls back.
+                conn.set_progress_handler(stopped, _STOP_STEPS)
+                try:
+                    self._move_in(conn, keep, drop)
+                except sqlite3.OperationalError:
+                    if stopped():
+                        return
+                    raise
+                finally:
+                    conn.set_progress_handler(None, 0)
                 for f, eid, _, n, stamp in keep:
                     self._entries[f.name] = (eid, n, stamp)
                 st["added"] += len(keep)
-            with contextlib.suppress(sqlite3.Error):
-                conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+            if not stopped():
+                with contextlib.suppress(sqlite3.Error):
+                    conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
         except sqlite3.Error as exc:
             with contextlib.suppress(sqlite3.Error):
                 conn.rollback()
             self._reload_words()
             self._fail("backfilling", exc)
+
+    def _move_in(self, conn: sqlite3.Connection, keep: list[tuple], drop: list[tuple]) -> None:
+        """Move the stage into the index, less ``drop``'s entries, in one transaction."""
+        with conn:
+            for f, _, had, _, _ in keep:
+                if had is not None:
+                    self._delete(conn, f.name)  # the version it replaces
+            for k in range(0, len(drop), 500):
+                ids = [d[1] for d in drop[k:k + 500]]
+                marks = ",".join("?" * len(ids))
+                conn.execute(f"DELETE FROM stage WHERE entry IN ({marks})", ids)
+                conn.execute(f"DELETE FROM stage_entry WHERE id IN ({marks})", ids)
+                conn.execute(f"DELETE FROM stage_cues WHERE entry IN ({marks})", ids)
+            conn.execute("INSERT INTO entry (id, name, cues, stamp, words, starts) "
+                         "SELECT id, name, cues, stamp, words, starts FROM stage_entry")
+            conn.execute("INSERT INTO posting (word, entry, cues, place) SELECT word, "
+                         "entry, cues, place FROM stage ORDER BY word, entry")
+            conn.execute("INSERT INTO cues SELECT entry, data FROM stage_cues")
+            conn.execute("DELETE FROM stage")
+            conn.execute("DELETE FROM stage_entry")
+            conn.execute("DELETE FROM stage_cues")
 
     # --- searching -----------------------------------------------------------------
 
@@ -616,7 +669,12 @@ class LineIndex:
         A big set of entries is split by id into ranges searched side by side in worker
         processes (the work is pure Python, and threads would share one interpreter
         lock): 2.4x faster on a busy 6-core host. The results don't depend on the split:
-        each entry is searched whole by one worker."""
+        each entry is searched whole by one worker.
+
+        Raises :class:`Stopping` once :attr:`stopping` is set, a search already running
+        included."""
+        if self.stopping.is_set():
+            raise Stopping
         if self._broken or not pf.usable:
             return None
         wanted = self._wanted(names)
@@ -626,21 +684,26 @@ class LineIndex:
         workers = self._workers if len(ids) >= self.parallel_min else 1
         if workers > 1:
             try:
-                pool = self._get_pool(workers)
                 cut = [ids[len(ids) * k // workers] for k in range(workers)] + [ids[-1] + 1]
-                futs = [pool.submit(_worker_search, str(self.path), args, vocab,
-                                    {e: wanted[e] for e in ids[bisect_left(ids, lo):
-                                                               bisect_left(ids, hi)]}, lo, hi - 1)
-                        for lo, hi in zip(cut, cut[1:]) if lo < hi]
+                shares = [(str(self.path), args, vocab,
+                           {e: wanted[e] for e in ids[bisect_left(ids, lo):
+                                                      bisect_left(ids, hi)]}, lo, hi - 1)
+                          for lo, hi in zip(cut, cut[1:]) if lo < hi]
+                with self._pool_lock:  # a submit starts processes: close() must see them all
+                    pool = self._get_pool(workers)
+                    futs = [pool.submit(_worker_search, *share) for share in shares]
                 out: dict[str, list[Match] | None] = {}
                 for f in futs:
                     out.update(f.result())
                 return out
             except Exception as exc:  # noqa: BLE001 - a broken pool: search here instead
+                if self.stopping.is_set():
+                    raise Stopping from exc
                 log.warning("line index: the search workers failed (%s); searching here", exc)
                 self._drop_pool()
         try:
-            return _search_entries(self._conn(), pf, args, vocab, wanted)
+            return _search_entries(self._conn(), pf, args, vocab, wanted,
+                                   stopped=self.stopping.is_set)
         except sqlite3.Error as exc:
             self._fail("a search", exc)
             return None
@@ -654,7 +717,9 @@ class LineIndex:
         return max(1, min(WORKERS, os.cpu_count() or 1))
 
     def _get_pool(self, workers: int) -> ProcessPoolExecutor:
-        with self._lock:
+        with self._pool_lock:
+            if self.stopping.is_set():
+                raise Stopping
             if self._pool is None:
                 # spawn, not fork: the server's threads hold locks a forked child would
                 # inherit locked.
@@ -663,7 +728,7 @@ class LineIndex:
             return self._pool
 
     def _drop_pool(self) -> None:
-        with self._lock:
+        with self._pool_lock:
             pool, self._pool = self._pool, None
         if pool is not None:
             pool.shutdown(wait=False, cancel_futures=True)
@@ -675,16 +740,29 @@ class LineIndex:
         if self._broken or workers < 2 or len(self) < self.parallel_min:
             return
         try:
-            pool = self._get_pool(workers)
-            for f in [pool.submit(_worker_ready, str(self.path)) for _ in range(workers)]:
+            with self._pool_lock:
+                pool = self._get_pool(workers)
+                futs = [pool.submit(_worker_ready, str(self.path)) for _ in range(workers)]
+            for f in futs:
                 f.result()
         except Exception as exc:  # noqa: BLE001 - a search starts them, or searches here
+            if self.stopping.is_set():
+                return
             log.warning("line index: starting the search workers failed (%s)", exc)
             self._drop_pool()
 
     def close(self) -> None:
-        """Stop the worker processes (the server is shutting down)."""
-        self._drop_pool()
+        """The server is shutting down: stop the backfill and the searches (see
+        :attr:`stopping`) and end the worker processes, whatever they are on. They only
+        read, so nothing is lost; the searches waiting for them raise :class:`Stopping`."""
+        self.stopping.set()
+        with self._pool_lock:
+            # The executor has no call for this before Python 3.14 (terminate_workers), and
+            # its shutdown() lets a running search finish.
+            procs = list((getattr(self._pool, "_processes", None) or {}).values())
+            self._drop_pool()
+            for p in procs:
+                p.terminate()
 
     @staticmethod
     def _starts(conn: sqlite3.Connection, ids: list[int]) -> dict[int, array]:
@@ -696,7 +774,8 @@ class LineIndex:
 
 def _regions(conn: sqlite3.Connection, pf: Prefilter, vocab: dict[int, tuple[int, int]],
              wanted: dict[int, tuple[str, int]], max_span: int,
-             lo: int | None = None, hi: int | None = None) -> dict[int, list[tuple[int, int]]]:
+             lo: int | None = None, hi: int | None = None,
+             stopped: Callable[[], bool] = lambda: False) -> dict[int, list[tuple[int, int]]]:
     """entry id -> the cue ranges to score, for the entries of ``wanted`` (with ids from
     ``lo`` to ``hi`` when given) that may hold a match.
 
@@ -712,6 +791,8 @@ def _regions(conn: sqlite3.Connection, pf: Prefilter, vocab: dict[int, tuple[int
         sql = "SELECT entry, cues, place FROM posting WHERE word=? AND entry BETWEEN ? AND ?"
         extra = (lo, hi)
     for wid, (bits, length) in vocab.items():
+        if stopped():
+            raise Stopping
         for eid, data, place in conn.execute(sql, (wid, *extra)):
             if eid in wanted:
                 present[eid] = present.get(eid, 0) | bits
@@ -773,12 +854,15 @@ def _starts(conn: sqlite3.Connection, ids: list[int]) -> dict[int, array]:
 
 def _search_entries(conn: sqlite3.Connection, pf: Prefilter, args: tuple,
                     vocab: dict[int, tuple[int, int]], wanted: dict[int, tuple[str, int]],
-                    lo: int | None = None,
-                    hi: int | None = None) -> dict[str, list[Match] | None]:
+                    lo: int | None = None, hi: int | None = None,
+                    stopped: Callable[[], bool] = lambda: False,
+                    ) -> dict[str, list[Match] | None]:
     """:meth:`LineIndex.search` for the entries of ``wanted`` (ids ``lo`` to ``hi``)."""
     _, min_score, max_span, limit = args
     out: dict[str, list[Match] | None] = {}
-    for eid, regions in _regions(conn, pf, vocab, wanted, max_span, lo, hi).items():
+    for eid, regions in _regions(conn, pf, vocab, wanted, max_span, lo, hi, stopped).items():
+        if stopped():
+            raise Stopping
         name = wanted[eid][0]
         try:
             row = conn.execute("SELECT data FROM cues WHERE entry=?", (eid,)).fetchone()

@@ -461,3 +461,348 @@ def test_warm_starts_the_workers_for_a_big_index(tmp_path, monkeypatch):
     finally:
         idx.close()
     assert idx._pool is None
+
+
+# --- stopping, and searches while the index is being built ----------------------------
+
+
+def _bulk_corpus(tmp_path, monkeypatch, n=10, chunk=4):
+    from quipclipper_web import line_index as li
+
+    monkeypatch.setattr(li, "BULK_MIN", 3)
+    monkeypatch.setattr(li, "BULK_CHUNK", chunk)
+    cache = tmp_path / "cache"
+    cache.mkdir()
+    files = {}
+    for k in range(n):
+        f = cache / f"{k:02d}.json"
+        f.write_text("x")
+        files[f] = [Cue(index=1, start=0, end=1, text=f"word{k} make it so"),
+                    Cue(index=2, start=1, end=2, text="engage")]
+    return files
+
+
+def _content(path):
+    """What the index holds, by name and word (ids differ from run to run)."""
+    with sqlite3.connect(path) as conn:
+        entries = conn.execute("SELECT name, cues, stamp, starts FROM entry ORDER BY name")
+        posts = conn.execute(
+            "SELECT e.name, w.text, p.cues, p.place FROM posting p "
+            "JOIN entry e ON e.id = p.entry JOIN word w ON w.id = p.word ORDER BY 1, 2")
+        cues = conn.execute(
+            "SELECT e.name, c.data FROM cues c JOIN entry e ON e.id = c.entry ORDER BY 1")
+        return entries.fetchall(), posts.fetchall(), cues.fetchall()
+
+
+def test_a_stopped_bulk_backfill_ends_at_once_and_resumes(tmp_path, monkeypatch):
+    files = _bulk_corpus(tmp_path, monkeypatch)
+    order = sorted(files)
+    whole = LineIndex(tmp_path / "whole.sqlite")
+    assert whole.backfill(lambda: list(order), files.get)["state"] == "ready"
+
+    idx = LineIndex(tmp_path / FILE_NAME)
+    seen = []
+
+    def read(f):
+        seen.append(f.name)
+        if len(seen) == 6:  # the second chunk's second entry
+            idx.stopping.set()
+        return files[f]
+
+    st = idx.backfill(lambda: list(order), read)
+    # It ended after the entry it was on; the chunk it was in is not in the index.
+    assert st["state"] == "stopped" and len(seen) == 6
+    assert idx.names() == {f.name for f in order[:4]}
+    again = LineIndex(tmp_path / FILE_NAME)
+    assert again.usable and again.names() == idx.names()
+    st = again.backfill(lambda: list(order), files.get)
+    assert st["state"] == "ready" and st["added"] == 6
+    assert _content(tmp_path / FILE_NAME) == _content(tmp_path / "whole.sqlite")
+
+
+def test_a_stop_interrupts_moving_a_chunk_in(tmp_path, monkeypatch):
+    from quipclipper_web import line_index as li
+
+    monkeypatch.setattr(li, "_STOP_STEPS", 1)
+    files = _bulk_corpus(tmp_path, monkeypatch)
+    order = sorted(files)
+    idx = LineIndex(tmp_path / FILE_NAME)
+    real = LineIndex._move_in
+    moves = []
+
+    def move(self, conn, keep, drop):
+        moves.append(len(keep))
+        if len(moves) == 2:
+            self.stopping.set()  # as the statements begin
+        real(self, conn, keep, drop)
+
+    monkeypatch.setattr(LineIndex, "_move_in", move)
+    st = idx.backfill(lambda: list(order), files.get)
+    assert st["state"] == "stopped" and moves == [4, 4]
+    assert idx.usable and idx.names() == {f.name for f in order[:4]}
+    again = LineIndex(tmp_path / FILE_NAME)
+    assert again.names() == idx.names()
+    assert again.backfill(lambda: list(order), files.get)["state"] == "ready"
+    assert again.names() == {f.name for f in order}
+
+
+def test_a_killed_backfill_resumes_to_the_same_index(tmp_path, monkeypatch):
+    """What a kill leaves is the database and its WAL as they are at that moment: a copy
+    of both taken in the middle of a chunk opens, and is filled in to the same index."""
+    import shutil
+
+    files = _bulk_corpus(tmp_path, monkeypatch)
+    order = sorted(files)
+    monkeypatch.setattr("quipclipper_web.line_index._BATCH", 1)  # staged rows on disk
+    killed = tmp_path / "killed"
+    killed.mkdir()
+    idx = LineIndex(tmp_path / FILE_NAME)
+
+    def read(f):
+        if f == order[6]:
+            for p in tmp_path.glob(FILE_NAME + "*"):
+                if not p.name.endswith("-shm"):
+                    shutil.copy(p, killed / p.name)
+        return files[f]
+
+    assert idx.backfill(lambda: list(order), read)["state"] == "ready"
+    with sqlite3.connect(killed / FILE_NAME) as conn:  # it was caught with a chunk staged
+        assert conn.execute("SELECT count(*) FROM stage_entry").fetchone() == (2,)
+    left = LineIndex(killed / FILE_NAME)
+    assert left.usable and left.names() == {f.name for f in order[:4]}
+    st = left.backfill(lambda: list(order), files.get)
+    assert st["state"] == "ready" and st["added"] == 6
+    assert _content(killed / FILE_NAME) == _content(tmp_path / FILE_NAME)
+
+
+def test_a_listing_cut_short_by_a_stop_removes_nothing(tmp_path):
+    idx = LineIndex(tmp_path / FILE_NAME)
+    idx.add("a.json", [Cue(index=1, start=0, end=1, text="Make it so.")])
+
+    def entries():
+        idx.stopping.set()
+        return []  # what SubtitleCache.auto_entries gives when stopped at its first
+
+    st = idx.backfill(entries, lambda f: None)
+    assert st["state"] == "stopped" and st["removed"] == 0 and idx.names() == {"a.json"}
+
+
+def test_auto_entries_gives_up_when_stopped(tmp_path, lib):
+    cache = SubtitleCache(tmp_path / "state")
+    for v in sorted(lib.rglob("*.mkv")):
+        cache.resolve(v)
+    assert len(cache.auto_entries()) == 24
+    asked = []
+
+    def stopped():
+        asked.append(1)
+        return len(asked) > 3
+
+    assert len(cache.auto_entries(stopped)) == 3
+
+
+def test_close_ends_busy_workers_and_their_searches(tmp_path, monkeypatch):
+    """close() doesn't wait for what the workers are on, nor for a backfill chunk."""
+    import time
+
+    from quipclipper_web.line_index import Stopping
+
+    idx = LineIndex(tmp_path / FILE_NAME)
+    idx.add("a.json", [Cue(index=1, start=0, end=1, text="Make it so.")])
+    monkeypatch.setattr(LineIndex, "parallel_min", 1)
+    monkeypatch.setattr(LineIndex, "_workers", 2)
+    pool = idx._get_pool(2)
+    busy = [pool.submit(time.sleep, 3600) for _ in range(2)]  # a search that takes for ever
+    procs = list(pool._processes.values())
+    assert procs
+    held, release = threading.Event(), threading.Event()
+
+    def writer():  # the backfill moving a chunk in holds the write lock
+        with idx._lock:
+            held.set()
+            release.wait()
+
+    t = threading.Thread(target=writer)
+    t.start()
+    held.wait()
+    try:
+        idx.close()
+    finally:
+        release.set()
+        t.join()
+    for f in busy:
+        with pytest.raises(Exception):  # cancelled, or its process ended
+            f.result()
+    for p in procs:
+        p.join()
+        assert p.exitcode is not None
+    assert idx._pool is None
+    with pytest.raises(Stopping):
+        idx.search(Prefilter("make it so", 60), ["a.json"], limit=5, min_score=60, max_span=3)
+    assert idx._pool is None  # and none is started again
+
+
+def test_a_search_in_the_servers_process_stops(tmp_path, monkeypatch):
+    from quipclipper_web import line_index as li
+
+    idx = LineIndex(tmp_path / FILE_NAME)
+    for k in range(3):
+        idx.add(f"{k}.json", [Cue(index=1, start=0, end=1, text="Make it so.")])
+    scored = []
+    real = li.search
+
+    def spy(*a, **k):
+        scored.append(1)
+        idx.stopping.set()
+        return real(*a, **k)
+
+    monkeypatch.setattr(li, "search", spy)
+    with pytest.raises(li.Stopping):
+        idx.search(Prefilter("make it so", 60), idx.names(), limit=5, min_score=60, max_span=3)
+    assert len(scored) == 1
+
+
+def _app_lines(monkeypatch) -> list[LineIndex]:
+    """The line indexes made from here on (an app keeps its own to itself)."""
+    made = []
+    real = LineIndex.__init__
+
+    def init(self, path):
+        real(self, path)
+        made.append(self)
+
+    monkeypatch.setattr(LineIndex, "__init__", init)
+    return made
+
+
+def _half_indexed(tmp_path, lib, monkeypatch):
+    """A server whose line index has reached the ``alpha`` files and not the ``beta``
+    ones, with its build still running."""
+    plain = SubtitleCache(tmp_path / "state")
+    for v in sorted((lib / "beta").glob("*.mkv")):
+        plain.resolve(v)
+    made = _app_lines(monkeypatch)
+    c = _client(tmp_path, lib)
+    r = c.post("/api/search/folder/index", params={"path": str(lib / "alpha")})
+    assert r.status_code == 200
+    assert len(made[0]) == 12
+    return c, made[0]
+
+
+def test_a_library_search_while_building_answers_from_the_index(tmp_path, lib, monkeypatch):
+    from quipclipper_web import app as app_mod
+    from quipclipper_web import line_index as li
+
+    c, idx = _half_indexed(tmp_path, lib, monkeypatch)
+    full = _search(c, lib, "make it so")
+    assert full["still_indexing"] == 0 and full["files_scanned"] == 24 and not full["capped"]
+    alpha = c.get("/api/search/folder", params={"path": str(lib / "alpha"),
+                                                "query": "make it so"}).json()
+    whole = []
+    real = app_mod.engine_search
+
+    def spy(*a, **k):
+        whole.append(1)
+        return real(*a, **k)
+
+    monkeypatch.setattr(app_mod, "engine_search", spy)
+    idx.status["state"] = "building"
+    # Few files the index lacks: scored whole, and the answer is the complete one.
+    assert _search(c, lib, "make it so") == full and len(whole) == 12
+    # Too many: left out, counted, and not one file is scored whole.
+    whole.clear()
+    monkeypatch.setattr(li, "WHOLE_MAX", 11)
+    part = _search(c, lib, "make it so")
+    assert not whole
+    assert part["still_indexing"] == 12 and part["capped"] is True
+    assert part["files_scanned"] == 12 and part["not_indexed"] == part["changed"] == 0
+    assert part["count"] == alpha["count"] > 0 and part["matches"] == alpha["matches"]
+    # A query the index can't narrow down: nothing to answer from until it is built.
+    none = _search(c, lib, "\u529b\u3092\u4fe1\u3058\u308d")
+    assert not whole and none["still_indexing"] == 24 and none["files_scanned"] == 0
+    # Built: complete again.
+    idx.status["state"] = "ready"
+    assert _search(c, lib, "make it so") == full
+
+
+def test_searches_scoring_whole_files_take_turns_while_building(tmp_path, lib, monkeypatch):
+    from quipclipper_web import app as app_mod
+
+    c, idx = _half_indexed(tmp_path, lib, monkeypatch)
+    held = []
+    real = app_mod._held
+
+    def spy(gate, check):
+        held.append(gate)
+        return real(gate, check)
+
+    monkeypatch.setattr(app_mod, "_held", spy)
+    _search(c, lib, "make it so")
+    assert not held  # nothing is being built: no turns
+    idx.status["state"] = "building"
+    _search(c, lib, "make it so")
+    _search(c, lib, "make it so")
+    assert len(held) == 2 and held[0] is held[1]
+    c.get("/api/search/folder", params={"path": str(lib / "alpha"), "query": "make it so"})
+    assert len(held) == 2  # all of it from the index: no turn to wait for
+
+
+def test_the_gate_lets_one_in_and_gives_up_on_a_stop():
+    from quipclipper_web.app import _held
+
+    gate = threading.Semaphore(1)
+
+    def check():
+        raise RuntimeError("stopping")
+
+    with _held(gate, check):
+        assert not gate.acquire(blocking=False)
+        with pytest.raises(RuntimeError), _held(gate, check):
+            pass
+    assert gate.acquire(blocking=False)
+
+
+def test_a_search_during_shutdown_is_a_503(tmp_path, lib, monkeypatch):
+    c, idx = _half_indexed(tmp_path, lib, monkeypatch)
+    idx.stopping.set()
+    r = c.get("/api/search/folder", params={"path": str(lib), "query": "make it so"})
+    assert r.status_code == 503 and r.headers["Retry-After"] == "10"
+
+
+def test_shutdown_stops_the_backfill(tmp_path, lib, monkeypatch):
+    plain = SubtitleCache(tmp_path / "state")
+    for v in sorted(lib.rglob("*.mkv")):
+        plain.resolve(v)
+    made = _app_lines(monkeypatch)
+    reading, seen = threading.Event(), []
+    real = SubtitleCache.read_entry
+
+    def read(self, name):
+        seen.append(name)
+        reading.set()
+        made[0].stopping.wait()  # busy with this entry until the server is told to stop
+        return real(self, name)
+
+    monkeypatch.setattr(SubtitleCache, "read_entry", read)
+    with _client(tmp_path, lib):
+        reading.wait()
+    assert made[0].status["state"] == "stopped" and len(seen) == 1
+    assert not [t for t in threading.enumerate() if t.name == "qc-line-index"]
+
+
+def test_a_stop_signal_is_told_before_the_servers_handler():
+    import signal
+
+    from quipclipper_web.app import _on_stop_signal
+
+    calls = []
+    before = signal.signal(signal.SIGTERM, lambda *_: calls.append("server"))
+    try:
+        server = signal.getsignal(signal.SIGTERM)
+        undo = _on_stop_signal(lambda: calls.append("lines"))
+        signal.raise_signal(signal.SIGTERM)
+        assert calls == ["lines", "server"]
+        undo()
+        assert signal.getsignal(signal.SIGTERM) is server
+    finally:
+        signal.signal(signal.SIGTERM, before)

@@ -545,6 +545,32 @@ real matches.
   LineFinder and Whole library ask) and starts the workers, in the background. The
   first library search after a restart used to wait ~20 s for that.
 
+**While the index is being built, and when the server stops (D-171, D-172, 2026-12-29).** The first
+build on a big library takes minutes. A search then used to score every file the index
+lacked. Each such search took minutes of pure Python, and the backfill gives up the
+interpreter lock around every SQLite step and waits its turn to get it back, so a pile of
+15 cut it from ~40 entries a second to ~6 a minute. Now:
+
+- *A partial answer, said so.* A search with more than `WHOLE_MAX` (200) files to score
+  whole leaves them out while the backfill runs, answers from the index, and counts them
+  in `still_indexing` (with `capped`). With fewer it scores them, so a season or a small
+  library is always searched whole. Rejected: queueing the full scans (the last of 15
+  waits an hour, and the backfill waits with it), and refusing library searches until
+  the index is ready (no answer, where a partial one often has the line).
+- *Turns.* Searches that score any file line by line hold one semaphore meanwhile, so
+  their number doesn't matter to the backfill.
+- *Stopping.* uvicorn runs the app's shutdown only after every open request has ended,
+  so a flag set there never reached a search that took 40 minutes. The app now chains a
+  handler before uvicorn's for SIGTERM and SIGINT that sets `LineIndex.stopping`. The
+  backfill ends after the entry it is on, a thread terminates the search workers (they only
+  read), and running folder searches answer 503. `timeout_graceful_shutdown` (10 s) bounds
+  whatever else is open, such as a paused video.
+- *Nothing half done.* A backfill chunk (2000 entries) is staged, then moved in by one
+  transaction. A stop during the move interrupts the statement (a SQLite progress handler)
+  and rolls it back; after a kill, the WAL does the same. Either way the chunk's entries
+  are missing from the index, the stage is emptied at the next start, and the backfill
+  redoes them: at most one chunk, about a minute's work.
+
 Rejected: stopping once the top results can't change (`count` needs every file's
 matches), an index of adjacent word pairs (not exact: a line with short words in between
 still scores 90+), threads (the interpreter lock), and per-word bit sets over the whole

@@ -475,6 +475,13 @@ def test_folder_search_says_what_it_left_out_even_with_no_matches(capsys):
     assert "3 files whose subtitles changed" in out.err and "index.reindex-changed" in out.err
 
 
+def test_folder_search_says_what_the_line_index_has_not_reached(capsys):
+    cli._fmt_matches({"matches": [], "files_scanned": 9, "still_indexing": 1200,
+                      "capped": True})
+    err = capsys.readouterr().err
+    assert "1200 files the server is still preparing" in err and "index.lines" in err
+
+
 def test_folder_search_says_when_it_shows_only_the_best(capsys):
     cli._fmt_matches({"matches": [{"index": 0, "text": "x", "score": 100}],
                       "count": 900, "truncated": True})

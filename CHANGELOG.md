@@ -27,6 +27,11 @@ Every commit on `dev` that changes behaviour adds a line under **Unreleased**;
 - `listening` in `GET /api/play/targets` (`play.targets`) says whether a poll of that app is
   open right now. It was always `true`, also for the 45 s an app stays listed after its last
   poll.
+- **A library search while the line index is being built answers at once from the files the
+  index has**, instead of scoring the whole library line by line for minutes. The answer
+  says how many files it left out: `still_indexing`, a new field of `GET
+  /api/search/folder` (with `capped: true`), shown in the web app and by `search.folder`.
+  A search with 200 or fewer such files is complete, as before.
 
 ### Fixed
 
@@ -34,6 +39,13 @@ Every commit on `dev` that changes behaviour adds a line under **Unreleased**;
   an app whose connection had closed could still collect it, and the sender was told
   `delivered: true`. Such a poll now ends at once; the line waits up to 10 s for the app to
   come back, else the send is refused with `409`.
+- **Searches no longer starve the line index while it is being built.** Library searches
+  piled up, none finished, and the build slowed from about 40 files a second to a few a
+  minute.
+- **The server stops promptly while the line index is being built or a library search is
+  running**, instead of hanging until the service manager killed it. The build stops after
+  the file it is on and resumes at the next start, running folder searches answer 503, and
+  other open requests get 10 seconds.
 
 ## [0.12.0] - 2026-12-11
 

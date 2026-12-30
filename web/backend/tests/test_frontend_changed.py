@@ -55,6 +55,7 @@ def test_folder_views_and_search_results_show_the_banner():
     assert 'role="status"' in _tag("changed-banner-text")
     # The skipped count in the search status line says how many changed files it left out.
     assert "changed since indexing" in _function("searchSkipped")
+    assert "data.still_indexing" in _function("searchSkipped")
 
 
 def test_the_banner_button_queues_exactly_those_files():

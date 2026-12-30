@@ -365,6 +365,9 @@ def _fmt_matches(data: dict) -> None:
                                   "index.library for a big one, to include them)"),
         (data.get("changed"), "files whose subtitles changed since indexing "
                               "(index.reindex-changed)"),
+        (data.get("still_indexing"), "files the server is still preparing for search (try "
+                                     "again in a few minutes; index.lines shows how far "
+                                     "it is)"),
         (data.get("books_not_searched"), "read-along books (search a book on its own)")) if n]
     if skipped:
         typer.secho(f"(searched {data.get('files_scanned')} indexed files; not searched: "

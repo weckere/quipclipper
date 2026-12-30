@@ -1006,6 +1006,7 @@ function searchSkipped(data) {
   const parts = [];
   if (data.not_indexed) parts.push(`${countOf(data.not_indexed, "file")} not indexed yet (Index a folder to include it)`);
   if (data.changed) parts.push(`${countOf(data.changed, "file")} with subtitles changed since indexing (Re-index them, above)`);
+  if (data.still_indexing) parts.push(`${countOf(data.still_indexing, "file")} the server is still preparing for search (try again in a few minutes)`);
   if (data.books_not_searched) parts.push(`${countOf(data.books_not_searched, "read-along book")} (search a book on its own)`);
   return parts.length ? `. Not searched: ${parts.join("; ")}.` : "";
 }

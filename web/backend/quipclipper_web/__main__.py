@@ -8,6 +8,9 @@ from __future__ import annotations
 
 import sys
 
+# Seconds the requests still open get to finish once the server is told to stop.
+STOP_GRACE = 10
+
 USAGE = """usage: quipclipper-web [advertise [--port PORT]]
 
   (no command)  serve the web app (settings from QC_* environment variables)
@@ -42,6 +45,10 @@ def main(argv: list[str] | None = None) -> int | None:
         # caller is comes from the bundled nginx only when the peer is a trusted proxy
         # (QC_FORWARDED_ALLOW_IPS, quipclipper_web.caller).
         proxy_headers=False,
+        # On SIGTERM uvicorn waits for every open request (a paused video, a slow search)
+        # before the app's own shutdown runs. Bounded, so a restart is never held up
+        # until the service manager kills the process.
+        timeout_graceful_shutdown=STOP_GRACE,
     )
     return None
 

@@ -31,6 +31,7 @@ import json
 import os
 import tempfile
 import threading
+from collections.abc import Callable
 from pathlib import Path
 
 from quipclipper.models import Cue
@@ -182,12 +183,15 @@ class SubtitleCache:
         """The cues of the entry called ``name`` (from :meth:`index_entry`), or None."""
         return self._read(self._dir / name)
 
-    def auto_entries(self) -> list[Path]:
+    def auto_entries(self, stopped: Callable[[], bool] = lambda: False) -> list[Path]:
         """Every entry that may hold a file's auto-selected subtitles (the ones search
         reads): those whose head says so, and older ones that don't record a track. The
-        explicit-track copies are left out. Reads each entry's head only."""
+        explicit-track copies are left out. Reads each entry's head only. Gives up, with
+        what it has, once ``stopped()``."""
         out = []
         for f in sorted(self._dir.glob("*.json")):
+            if stopped():
+                break
             if self._stored_track(f) in (None, "auto"):
                 out.append(f)
         return out

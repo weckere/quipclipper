@@ -22,6 +22,7 @@ import math
 import os
 import re
 import shutil
+import signal
 import logging
 import subprocess
 import tempfile
@@ -658,6 +659,44 @@ _IMAGE_TYPES = frozenset({"image/jpeg", "image/png", "image/webp", "image/gif"})
 _IMAGE_MAX_WIDTH = 800  # px: the widest artwork the UI asks for, at 2x
 
 
+@contextlib.contextmanager
+def _held(gate: threading.Semaphore, check: Callable[[], None]) -> Iterator[None]:
+    """Hold ``gate``; while waiting for it, ``check()`` runs now and then and may raise."""
+    while not gate.acquire(timeout=0.5):
+        check()
+    try:
+        yield
+    finally:
+        gate.release()
+
+
+def _on_stop_signal(tell: Callable[[], None]) -> Callable[[], None]:
+    """Call ``tell`` (it must be safe in a signal handler) when the process gets SIGTERM or
+    SIGINT, before the server's own handler: uvicorn runs the app's shutdown only once
+    every open request has ended. Returns the undo. Does nothing outside the main thread
+    (the tests' client) or for a signal the server doesn't handle."""
+    if threading.current_thread() is not threading.main_thread():
+        return lambda: None
+    before = {}
+    for sig in (signal.SIGTERM, signal.SIGINT):
+        prev = signal.getsignal(sig)
+        if not callable(prev):
+            continue
+
+        def handler(num, frame, prev=prev):
+            tell()
+            prev(num, frame)
+
+        before[sig] = prev
+        signal.signal(sig, handler)
+
+    def undo() -> None:
+        for sig, prev in before.items():
+            signal.signal(sig, prev)
+
+    return undo
+
+
 def create_app(settings: Settings | None = None,
                clock: Callable[[], float] | None = None) -> FastAPI:
     """The app. ``clock`` (tests): what signed media links take as the time."""
@@ -707,7 +746,9 @@ def create_app(settings: Settings | None = None,
     # only the cues that could match. The cache keeps it current; a thread started with
     # the server fills it in for entries cached before it existed.
     lines = line_index_mod.LineIndex(settings.state_dir / line_index_mod.FILE_NAME)
-    lines_stop = threading.Event()
+    # While that thread runs, one search at a time scores files line by line: each holds
+    # the interpreter lock, and many at once left the thread next to nothing.
+    lines_gate = threading.Semaphore(1)
     sub_cache = SubtitleCache(settings.state_dir, default_langs=settings.subtitle_langs,
                               lines=lines)
     # A big folder search's listing, kept for the next one (M27, folder_cache).
@@ -841,10 +882,25 @@ def create_app(settings: Settings | None = None,
     def _lines_backfill() -> None:
         """Index the cache entries the line index lacks (all of them, the first time):
         state-dir reads only, I/O at idle priority, the interpreter lock let go between
-        entries. Search scores the files it hasn't reached yet the old way."""
+        entries. Until it is done a search scores the files it hasn't reached the old way
+        when they are few, and leaves them out when they are many (``still_indexing``)."""
         index_changes_mod.lower_thread_priority()
-        lines.backfill(sub_cache.auto_entries, lambda f: sub_cache.read_entry(f.name),
-                       stop=lines_stop, pause=lambda: time.sleep(0.001))
+        lines.backfill(lambda: sub_cache.auto_entries(lines.stopping.is_set),
+                       lambda f: sub_cache.read_entry(f.name),
+                       pause=lambda: time.sleep(0.001))
+
+    def _lines_close_on_stop() -> None:
+        """End the line index's workers as soon as the server is told to stop. A search
+        waiting for them keeps its request open, and the app's own shutdown (below) only
+        runs once the open requests are over."""
+        lines.stopping.wait()
+        lines.close()
+
+    def _unless_stopping(*_) -> None:
+        """For the long loops of a search and a listing: 503 once the server is stopping."""
+        if lines.stopping.is_set():
+            raise HTTPException(status_code=503, headers={"Retry-After": "10"},
+                                detail="The server is restarting. Try again in a moment.")
 
     @contextlib.asynccontextmanager
     async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
@@ -852,8 +908,12 @@ def create_app(settings: Settings | None = None,
             jf_index.refresh_if_stale()  # build (or freshen) the path index in the background
         index_check.start()  # a check only: it never re-indexes
         updates.start()  # the daily check for updates, while it's on
+        restore_signals = _on_stop_signal(lines.stopping.set)
+        threading.Thread(target=_lines_close_on_stop, name="qc-line-stop", daemon=True).start()
+        filler = None
         if lines.usable:
-            threading.Thread(target=_lines_backfill, name="qc-line-index", daemon=True).start()
+            filler = threading.Thread(target=_lines_backfill, name="qc-line-index", daemon=True)
+            filler.start()
         threading.Thread(target=_warm_library_listing, name="qc-listing-warm",
                          daemon=True).start()
         # Uploads a crash or a kill left behind: nothing uploaded outlives its job.
@@ -862,8 +922,10 @@ def create_app(settings: Settings | None = None,
                                                  daemon=True)
         _app.state.stt_resume.start()  # what the last run was asked for and didn't finish
         yield
-        lines_stop.set()
-        lines.close()
+        restore_signals()
+        lines.close()  # stops the fill-in run too: it ends after the entry it is on
+        if filler is not None:
+            filler.join(5)
         updates.stop()
         index_check.stop()
         stopping[0] = True
@@ -2033,10 +2095,16 @@ def create_app(settings: Settings | None = None,
                frozenset(str(b) for b in seen_books), frozenset(stored.items()))
 
         def build(restat: bool) -> tuple[list[tuple[Path, list[Path]]], int]:
-            got, in_books, _ = _media_under(folders, stored, set(), set(seen_books))
+            got, in_books, _ = _media_under(folders, stored, set(), set(seen_books),
+                                            tick=_unless_stopping)
+
+            def _restat(x: tuple[Path, list[Path]]) -> None:
+                _unless_stopping()
+                sub_cache.index_entry(x[0], siblings=x[1])
+
             if restat:  # a background refresh: read every subtitle source's mtime again
                 with ThreadPoolExecutor(max_workers=8) as pool:
-                    list(pool.map(lambda x: sub_cache.index_entry(x[0], siblings=x[1]), got))
+                    list(pool.map(_restat, got))
             return got, in_books
 
         return key, build
@@ -2066,6 +2134,8 @@ def create_app(settings: Settings | None = None,
             listings.warm(key, build, lambda x: len(x[0]))
             lines.warm()  # and the line index's worker processes
         except Exception as exc:  # noqa: BLE001 - only a head start: the search lists itself
+            if lines.stopping.is_set():
+                return
             log.warning("warming the library listing failed: %s", exc)
 
     @app.get("/api/search/folder")
@@ -2131,6 +2201,7 @@ def create_app(settings: Settings | None = None,
 
         def _classify(item: tuple[Path, list[Path]]
                       ) -> tuple[Path, list[Path], str, str | None, bool]:
+            _unless_stopping()
             c, subs = item
             state, entry = sub_cache.index_entry(c, siblings=subs, names=cached, seen=kept)
             heard = machine != "exclude" and _has_machine(c, subs, stored)
@@ -2159,15 +2230,32 @@ def create_app(settings: Settings | None = None,
         via_index: set[str] = set()
         if machine != "only":
             via_index = {x[3] for x in videos if x[2] == "indexed" and not x[4] and x[3] in lines}
-            got = (lines.search(prefilter, via_index, limit=limit, min_score=min_score,
-                                max_span=max_span) if via_index else {})
+            try:
+                got = (lines.search(prefilter, via_index, limit=limit, min_score=min_score,
+                                    max_span=max_span) if via_index else {})
+            except line_index_mod.Stopping:
+                _unless_stopping()
+                raise
             if got is None:
                 via_index = set()
             else:
                 indexed = got
                 via_index -= {e for e, m in got.items() if m is None}
 
+        # While the line index is being built, a search with many files it can't narrow down
+        # leaves them out and says so: scoring a library whole takes minutes, and starves
+        # the build. With few of them the answer is complete, as always.
+        filling = lines.building
+        still_indexing = 0
+        if filling and machine != "only":
+            whole = {x[0] for x in videos
+                     if x[2] == "indexed" and not x[4] and x[3] not in via_index}
+            if len(whole) > line_index_mod.WHOLE_MAX:
+                still_indexing = len(whole)
+                videos = [x for x in videos if x[0] not in whole]
+
         def _search_one(item: tuple[Path, list[Path], str, str | None, bool]) -> list[dict]:
+            _unless_stopping()
             video, subs, state, entry, maybe_heard = item
             if entry in via_index:
                 return _hits(video, indexed.get(entry) or [])
@@ -2206,6 +2294,7 @@ def create_app(settings: Settings | None = None,
         def _search_book(epub: Path) -> list[dict]:
             """Search every chapter of an EPUB audiobook; hits point at the chapter
             (a segment ref) so opening one lands on the right line."""
+            _unless_stopping()
             try:
                 book = epub_items.book_for(epub)
                 segs = epub_items.segments(book)
@@ -2239,6 +2328,7 @@ def create_app(settings: Settings | None = None,
 
         def _search_yt(meta: dict) -> list[dict]:
             """Search one stored YouTube transcript; hits point at the yt: ref."""
+            _unless_stopping()
             try:
                 cues = yt_store.cues(meta["id"])
             except (KeyError, RuntimeError):
@@ -2266,13 +2356,15 @@ def create_app(settings: Settings | None = None,
 
         if machine == "only":  # books and YouTube items have no machine transcripts
             books, yt_videos = [], []
-        with ThreadPoolExecutor(max_workers=4) as pool:
-            # A file the index ruled out has nothing to score: no task for it.
-            # A file the index ruled out, or one with no subtitles and no machine lines,
-            # has nothing to score: no task for it.
-            futures = {pool.submit(_search_one, v): v for v in videos
-                       if (v[3] not in via_index or v[3] in indexed)
-                       and (v[2] == "indexed" or v[4])}
+        # A file the index ruled out, or one with no subtitles and no machine lines,
+        # has nothing to score: no task for it.
+        to_score = [v for v in videos if (v[3] not in via_index or v[3] in indexed)
+                    and (v[2] == "indexed" or v[4])]
+        by_line = bool(books or yt_videos) or any(v[3] not in via_index for v in to_score)
+        gate = _held(lines_gate, _unless_stopping) if filling and by_line else (
+            contextlib.nullcontext())
+        with gate, ThreadPoolExecutor(max_workers=4) as pool:
+            futures = {pool.submit(_search_one, v): v for v in to_score}
             futures.update({pool.submit(_search_book, b): b for b in books})
             futures.update({pool.submit(_search_yt, m): m["id"] for m in yt_videos})
             for fut in as_completed(futures):
@@ -2301,7 +2393,11 @@ def create_app(settings: Settings | None = None,
             "changed": len(changed_files),
             "changed_files": changed_files[:index_changes_mod.LIST_MAX],
             "books_not_searched": books_not_searched,
-            "capped": bool(not_indexed or changed_files or books_not_searched),
+            # Indexed, but left out while the server's line index is being built and
+            # hasn't reached them (0 once it is: GET /api/search/line-index).
+            "still_indexing": still_indexing,
+            "capped": bool(not_indexed or changed_files or books_not_searched
+                           or still_indexing),
             # Every match is counted; the best FOLDER_MATCHES_MAX are returned.
             "count": len(all_hits),
             "truncated": len(all_hits) > FOLDER_MATCHES_MAX,
@@ -2331,8 +2427,8 @@ def create_app(settings: Settings | None = None,
     @app.get("/api/search/line-index")
     def line_index_status() -> dict:
         """The line index (M27): ``entries`` cached subtitle files a folder search can
-        narrow down by word, ``usable`` false if it failed (search then scores every cue,
-        as before), and the fill-in run started with the server (``backfill``: its
+        narrow down by word, ``usable`` false if it failed (search then scores every
+        cue), and the fill-in run started with the server (``backfill``: its
         ``state`` idle/building/ready/stopped/failed, ``done`` of ``total`` entries)."""
         st = dict(lines.status)
         return {"entries": len(lines), "usable": lines.usable, "backfill": st}

@@ -206,7 +206,7 @@ resolved stream URLs, so `split_channels` and `backend=mkvmerge` return 400 for
 `/api/search` returns `{query, count, matches: [{index, score, text, speaker,
 start, end, start_ts, end_ts, cue_count, machine, link}]}`. The `index` is what you pass back as
 `match_index` when clipping. `/api/search/folder` returns `{query, folders,
-files_scanned, not_indexed, changed, changed_files, books_not_searched, capped, count, truncated, matches: [{file, path, score,
+files_scanned, not_indexed, changed, changed_files, books_not_searched, still_indexing, capped, count, truncated, matches: [{file, path, score,
 text, speaker, start, end, start_ts, end_ts, cue_count, machine, link}]}`: `limit` is the most matches
 per file (default 5, at most 20); `count` is every match found, `matches` the best 500 of
 them (`truncated` when there were more). `query` is at most 300 characters (422 beyond:
@@ -218,7 +218,10 @@ left out because they aren't indexed, and `books_not_searched` the read-along EP
 found in the folders (a book has no index; pass a book itself as `path` to search it).
 `changed` counts the files left out because their subtitles changed since they were
 indexed (up to 1000 listed in `changed_files`, for a re-index), and `not_indexed` only files
-never indexed. `capped: true` means any of these is above 0, so a line not found may be in a
+never indexed. `still_indexing` counts the indexed files left out because the server's line
+index is being built and hasn't reached them (see [below](#the-line-index); 0 the rest of the
+time, and nothing to index by hand: the same search is complete once it is built).
+`capped: true` means any of these is above 0, so a line not found may be in a
 file it didn't search. Its hits have no `index`: clip one with its
 `path`, `start`, `end` and `text` as `cue_text`. `link` (here, on `/api/search/folder` hits, bookmarks and
 clips-library entries) is a [deep link](#deep-links) to that line, present only when
@@ -239,10 +242,19 @@ what counts is the share of the query's words found, not all of them. A search o
 2000 or more indexed files runs in up to 4 worker processes. The index is kept current as
 files are indexed, re-indexed or cleared. When the server starts, it fills itself in from
 the subtitles already cached: no extraction, no media read, and it resumes after a
-restart. An index written by an older version is rebuilt the same way. Files it hasn't
-reached yet, files with machine transcript lines, and queries in a script written without
-spaces (Japanese, Chinese, Thai) are scored line by line, as before. See `GET
-/api/search/line-index` and the CLI's `index.lines`.
+restart. An index written by an older version is rebuilt the same way. Files with machine
+transcript lines, and queries in a script written without spaces (Japanese, Chinese, Thai),
+are scored line by line. See `GET /api/search/line-index` and the CLI's `index.lines`.
+
+While it is being built (`backfill.state` is `building`: minutes, the first time on a big
+library), a search with at most 200 files the index can't narrow down scores those line by
+line, and its answer is complete. With more, it leaves them out and answers at once from
+the files the index has: `still_indexing` counts the ones left out, `files_scanned` doesn't
+include them, and `capped` is true. A query in a script written without spaces then leaves
+out every file without machine transcript lines. Searches that do score line by line take
+turns meanwhile, one at a time.
+
+A search still running when the server is told to stop ends with **503** and `Retry-After`.
 
 For a folder set of 2000 or more media files (a whole library), the folder listing and
 each file's subtitle-source mtime are kept between searches and refreshed in the
