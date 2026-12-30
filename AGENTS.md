@@ -26,6 +26,8 @@ losslessly: an engine + CLI (`src/quipclipper/`), a FastAPI web app (`web/backen
 
 ## Done means
 
+In `nix develop` (or after the `pip install -e` line in README.md, "Development"):
+
 ```bash
 pytest -q                        # engine + CLI, at the repo root
 (cd web/backend && pytest -q)    # web app, CLI parity, frontend guards

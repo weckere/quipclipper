@@ -711,7 +711,9 @@ dependencies manually.
   backends are available without the user installing them separately.
 - `pytestCheckHook` runs the test suite during the Nix build.
 - A `devShells.default` provides a development environment with all
-  dependencies and pytest.
+  dependencies and pytest. Its `PYTHONPATH` points at the checkout it was entered from
+  (a clone or a worktree), so both test suites and `python -m quipclipper_web` run on the
+  working tree with nothing installed.
 
 - The version comes from `pyproject.toml` (`builtins.fromTOML`), not a literal
   (see [section 19](#19-releases-and-the-version)).

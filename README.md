@@ -326,11 +326,13 @@ See [docs/MANUAL.md](docs/MANUAL.md#youtube-sources-experimental) and
 ## Development
 
 ```bash
-pip install -e ".[dev]" -e "web/backend[dev]"
+nix develop                            # a shell with everything, including ffmpeg
 pytest -q                              # the engine and the CLI
 (cd web/backend && pytest -q)          # the web app, CLI parity and the frontend guards
-nix develop                            # or a shell with everything, including ffmpeg
 ```
+
+Without Nix, `pip install -e ".[dev]" -e "web/backend[dev]"` in a virtual environment takes
+the place of `nix develop` (ffmpeg comes from your system).
 
 Work happens on the `dev` branch; `main` is always the latest release. Each change that
 users would notice adds a line to the Unreleased section of [CHANGELOG.md](CHANGELOG.md).

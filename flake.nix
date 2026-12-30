@@ -94,6 +94,18 @@
               if [ -d web/frontend ]; then
                 install -Dm644 ${hls-js}/hls.min.js web/frontend/vendor/hls.min.js
               fi
+
+              # The packages come from this checkout (a clone or a worktree), wherever in
+              # it the shell was entered, so `pytest -q` works at the root and in
+              # web/backend, and `python -m quipclipper_web` runs, with no pip install.
+              root=$PWD
+              while [ "$root" != / ] && [ ! -d "$root/src/quipclipper" ]; do
+                root=$(dirname "$root")
+              done
+              if [ "$root" != / ]; then
+                export PYTHONPATH="$root/src:$root/web/backend''${PYTHONPATH:+:$PYTHONPATH}"
+              fi
+              unset root
             '';
           };
 
