@@ -8074,6 +8074,7 @@ function setsRender() {
     board.appendChild(line);
     board.appendChild(setsRowGap());
   });
+  board.setAttribute("role", grid.length ? "grid" : "group");  // a grid must have rows
   if (!grid.length) {
     board.appendChild(el("p", { className: "muted set-empty", text: setEd.locked ? "No pads." : "No pads yet: Add pads… picks audio files, or drop them here." }));
   }
@@ -8148,13 +8149,14 @@ function setsPadCell(tile, i, r, a) {
     className: "pad" + (selected ? " selected" : "") + (tile.file ? "" : " action"),
     role: "gridcell", tabindex: "-1", "aria-selected": selected ? "true" : "false",
     title: `${padName(tile, i)}: click to edit, double-click to play, drag to move (on a touch screen, hold it first)`,
-    "aria-label": `${padName(tile, i)}, ${setsSlotLabel(r, a)}${flags.length ? `, ${flags.join(", ")}` : ""}`,
+    // What the pad shows, in the order it shows it (WCAG 2.5.3), then its place.
+    "aria-label": `${tile.emoji ? `${tile.emoji} ` : ""}${[padName(tile, i), ...flags, setsSlotLabel(r, a)].join(", ")}`,
   });
   cell.dataset.row = r;
   cell.dataset.at = a;
   cell.style.setProperty("--pad", SG.COLOR_FILL[color]);
   cell.innerHTML = `<span class="pad-title">${tile.emoji ? `<span class="pad-emoji">${escapeHtml(tile.emoji)}</span> ` : ""}${escapeHtml(padName(tile, i))}</span>`
-    + `<span class="pad-flags" aria-hidden="true">${flags.map((f) => `<span>${f}</span>`).join("")}</span>`
+    + ` <span class="pad-flags" aria-hidden="true">${flags.map((f) => `<span>${f}</span>`).join(" ")}</span>`
     + `<span class="pad-progress" aria-hidden="true"></span>`;
   if (setsAud.tile === i && setsAud.node) cell.classList.add("playing");
   cell.addEventListener("click", () => setsSelect({ kind: "pad", tile: i }, [r, a]));
@@ -8741,6 +8743,12 @@ async function setsWave(tile) {
   ctx.scale(dpr, dpr);
   const style = getComputedStyle(document.documentElement);
   ctx.clearRect(0, 0, w, h);
+  // Sliders must have a value before the clip is decoded (and if it can't be): the trim as set.
+  const [set0, set1] = SG.trimOf(tile);
+  const known = set1 ?? Math.max(set0, 0.01);
+  setsHandle($("pad-trim-start"), set0, known, 0, known);
+  setsHandle($("pad-trim-end"), known, known, set0, known);
+  if (set1 === null) $("pad-trim-end").setAttribute("aria-valuetext", "The clip's end");
   let buf;
   try {
     buf = await setsBuffer(tile.file);

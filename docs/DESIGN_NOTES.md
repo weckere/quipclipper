@@ -857,7 +857,9 @@ playhead.
 **Accessibility is tested, not just intended (M16).** `test_frontend_a11y.py` fails on
 a control without hover text or an accessible name, and `test_frontend_contrast.py`
 checks every token pair against WCAG 2.2 AA (4.5:1 for text, 3:1 for UI), in both themes
-and the `prefers-contrast: more` palettes. axe-core runs were clean on every page.
+and the `prefers-contrast: more` palettes. axe-core runs were clean on every page; the set
+editor (M28) had its own, in both themes, with a pad selected, unsaved changes, a conflict
+and an empty set. axe-core isn't a dependency: run it by hand after a change of layout.
 
 **Live regions are `aria-live` divs, not `role="status"`.** Orca's event spam filter drops a
 text change that arrives within 0.1 s of the previous one of its kind from the same app, and

@@ -67,6 +67,10 @@ Every commit on `dev` that changes behaviour adds a line under **Unreleased**;
   width of the screen, so "Computer", "Frequencies" and "Acknowledged" no longer break
   mid-word at 375 px. Rows keep their five pads; only a word too long at the smallest size
   still breaks.
+- **The set editor reads better in a screen reader** (axe-core's findings): the headings no
+  longer skip a level, an empty set's board isn't announced as a grid without rows, a pad's
+  name says its flags (loop, muted, trimmed…) right after its title, as it shows them, and
+  the trim handles have values before the clip is decoded.
 
 ## [0.12.0] - 2026-12-11
 

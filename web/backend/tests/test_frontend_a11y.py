@@ -251,3 +251,37 @@ def test_every_image_has_alt_text_and_templates_load_lazily():
     assert not [i for i in templates if 'loading="lazy"' not in i], "a row image not lazy"
     # The header's image is filled in by script: it gets its alt text there.
     assert re.search(r'\$\("item-art"\)', js) and re.search(r"img\.alt\s*=\s*`", js)
+
+
+# --- the set editor (axe-core's findings on #/sets/<id>, M28) ------------------------------
+
+@needs_frontend
+def test_the_set_editors_headings_do_not_skip_a_level():
+    tree = _html_tree()
+    view = next(n for n in tree.all if n.attrs.get("id") == "set-editor")
+    levels = [int(n.tag[1]) for n in tree.all if re.fullmatch(r"h[1-6]", n.tag) and view in n.ancestors()]
+    assert levels and levels[0] == 2, levels  # below the page's h1
+    assert all(b <= a + 1 for a, b in zip(levels, levels[1:])), levels
+
+
+@needs_frontend
+def test_the_set_board_is_a_grid_only_while_it_has_rows():
+    """A role="grid" with no rows is invalid: an empty set's board is a plain group."""
+    board = next(n for n in _html_tree().all if n.attrs.get("id") == "set-board")
+    assert board.attrs["role"] == "group"
+    assert 'board.setAttribute("role", grid.length ? "grid" : "group")' in _js()
+
+
+@needs_frontend
+def test_a_pads_name_starts_with_what_it_shows():
+    """The visible title and flags, in that order, before the slot (WCAG 2.5.3)."""
+    cell = re.search(r"function setsPadCell\(.*?\n}\n", _js(), re.S).group(0)
+    assert "[padName(tile, i), ...flags, setsSlotLabel(r, a)].join" in cell
+
+
+@needs_frontend
+def test_the_trim_sliders_have_values_before_the_clip_is_decoded():
+    wave = re.search(r"async function setsWave\(.*?\n}\n", _js(), re.S).group(0)
+    before = wave[:wave.index("await ")]
+    for handle in ("pad-trim-start", "pad-trim-end"):
+        assert f'setsHandle($("{handle}")' in before
