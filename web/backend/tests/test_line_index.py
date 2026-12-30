@@ -635,7 +635,10 @@ def test_close_ends_busy_workers_and_their_searches(tmp_path, monkeypatch):
             f.result()
     for p in procs:
         p.join()
-        assert p.exitcode is not None
+        # Not p.exitcode: the pool's own thread may have reaped the worker first, and then
+        # multiprocessing never learns the exit code. Either way the process is gone.
+        with pytest.raises(ProcessLookupError):
+            os.kill(p.pid, 0)
     assert idx._pool is None
     with pytest.raises(Stopping):
         idx.search(Prefilter("make it so", 60), ["a.json"], limit=5, min_score=60, max_span=3)
