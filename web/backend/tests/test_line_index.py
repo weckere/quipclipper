@@ -750,6 +750,73 @@ def test_searches_scoring_whole_files_take_turns_while_building(tmp_path, lib, m
     assert len(held) == 2  # all of it from the index: no turn to wait for
 
 
+def test_big_searches_take_turns_and_the_surplus_is_refused(tmp_path, lib, monkeypatch):
+    """Outside a build too: a query in a script without spaces, or a failed index, makes a
+    library search score every file whole. One runs, a few wait, the next is a 503."""
+    from concurrent.futures import ThreadPoolExecutor
+
+    from quipclipper_web import app as app_mod
+    from quipclipper_web import line_index as li
+
+    monkeypatch.setattr(li, "WHOLE_SEARCHES", 2)  # one scoring and one waiting
+    c, idx = _half_indexed(tmp_path, lib, monkeypatch)
+    kanji = "\u529b\u3092\u4fe1\u3058\u308d"
+
+    def ask(query, path=lib):
+        return c.get("/api/search/folder", params={"path": str(path), "query": query})
+
+    alone = ask(kanji).json()  # 24 files is few: no turns
+    monkeypatch.setattr(li, "WHOLE_MAX", 12)
+
+    asked, turns, go = [], threading.Semaphore(0), threading.Event()
+    held, search = app_mod._held, app_mod.engine_search
+
+    def spy_held(gate, check):
+        turns.release()  # this search has its place and is about to take its turn
+        return held(gate, check)
+
+    def slow(*a, **k):
+        asked.append(threading.current_thread())
+        go.wait(60)
+        return search(*a, **k)
+
+    monkeypatch.setattr(app_mod, "_held", spy_held)
+    monkeypatch.setattr(app_mod, "engine_search", slow)
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        try:
+            two = [pool.submit(ask, kanji) for _ in range(2)]
+            for _ in two:
+                assert turns.acquire(timeout=60)
+            r = ask(kanji)
+            assert r.status_code == 503 and r.headers["Retry-After"] == "30"
+            assert "busy" in r.json()["detail"]
+            assert len(set(asked)) <= 4  # only one of the two is scoring (4 threads)
+            # What the index narrows down never waits.
+            assert ask("make it so", lib / "alpha").status_code == 200
+        finally:
+            go.set()
+        assert [f.result().json() for f in two] == [alone, alone]
+    # The places are free again, and a failed index goes the same way.
+    monkeypatch.setattr(idx, "_broken", True)
+    assert ask("make it so").json()["files_scanned"] == 24
+    assert turns.acquire(blocking=False)
+
+
+def test_a_place_is_refused_when_none_is_free_and_given_back():
+    from fastapi import HTTPException
+
+    from quipclipper_web.app import _place
+
+    places = threading.Semaphore(1)
+    with _place(places):
+        with pytest.raises(HTTPException) as err, _place(places):
+            pass
+        assert err.value.status_code == 503
+    with pytest.raises(RuntimeError), _place(places):
+        raise RuntimeError("the search failed")
+    assert places.acquire(blocking=False)
+
+
 def test_the_gate_lets_one_in_and_gives_up_on_a_stop():
     from quipclipper_web.app import _held
 

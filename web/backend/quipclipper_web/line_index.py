@@ -75,8 +75,11 @@ BULK_CHUNK = 2000
 PARALLEL_MIN = 2000
 WORKERS = 4
 # While the backfill runs, a search scores at most this many files whole (~9 ms each); with
-# more to score it leaves them out (see the server's folder search).
+# more to score it leaves them out (see the server's folder search). The rest of the time a
+# search with more scores them all, taking turns with the others like it.
 WHOLE_MAX = 200
+# How many such searches may be under way: one scoring, the others waiting for their turn.
+WHOLE_SEARCHES = 4
 # SQLite asks whether to stop after this many of its steps while a chunk is moved in.
 _STOP_STEPS = 100_000
 

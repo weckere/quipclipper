@@ -673,6 +673,19 @@ def _held(gate: threading.Semaphore, check: Callable[[], None]) -> Iterator[None
         gate.release()
 
 
+@contextlib.contextmanager
+def _place(places: threading.Semaphore) -> Iterator[None]:
+    """Hold one of ``places``, or answer 503 at once when none is free."""
+    if not places.acquire(blocking=False):
+        raise HTTPException(status_code=503, headers={"Retry-After": "30"},
+                            detail="The server is busy with other big searches. Try again "
+                                   "in a minute, or search a smaller folder.")
+    try:
+        yield
+    finally:
+        places.release()
+
+
 def _on_stop_signal(tell: Callable[[], None]) -> Callable[[], None]:
     """Call ``tell`` (it must be safe in a signal handler) when the process gets SIGTERM or
     SIGINT, before the server's own handler: uvicorn runs the app's shutdown only once
@@ -749,9 +762,13 @@ def create_app(settings: Settings | None = None,
     # only the cues that could match. The cache keeps it current; a thread started with
     # the server fills it in for entries cached before it existed.
     lines = line_index_mod.LineIndex(settings.state_dir / line_index_mod.FILE_NAME)
-    # While that thread runs, one search at a time scores files line by line: each holds
-    # the interpreter lock, and many at once left the thread next to nothing.
+    # Searches that score files line by line take turns while that thread runs, and big ones
+    # (over WHOLE_MAX files) always: each holds the interpreter lock, and many at once left
+    # the thread, and every other request, next to nothing.
     lines_gate = threading.Semaphore(1)
+    # A big one also needs one of these places, the one running included, or it is refused:
+    # each waiting search keeps one of the server's few request threads.
+    whole_places = threading.Semaphore(line_index_mod.WHOLE_SEARCHES)
     sub_cache = SubtitleCache(settings.state_dir, default_langs=settings.subtitle_langs,
                               lines=lines)
     # A big folder search's listing, kept for the next one (M27, folder_cache).
@@ -2370,10 +2387,16 @@ def create_app(settings: Settings | None = None,
         # has nothing to score: no task for it.
         to_score = [v for v in videos if (v[3] not in via_index or v[3] in indexed)
                     and (v[2] == "indexed" or v[4])]
-        by_line = bool(books or yt_videos) or any(v[3] not in via_index for v in to_score)
-        gate = _held(lines_gate, _unless_stopping) if filling and by_line else (
-            contextlib.nullcontext())
-        with gate, ThreadPoolExecutor(max_workers=4) as pool:
+        by_line = (sum(v[3] not in via_index for v in to_score)
+                   + len(books) + len(yt_videos))
+        # Many files the index can't narrow down (it failed, a script without spaces,
+        # machine lines) take minutes, build or no build: one such search at a time, a few
+        # waiting, the rest told to come back.
+        big = by_line > line_index_mod.WHOLE_MAX
+        place = _place(whole_places) if big else contextlib.nullcontext()
+        turn = (_held(lines_gate, _unless_stopping) if big or (filling and by_line)
+                else contextlib.nullcontext())
+        with place, turn, ThreadPoolExecutor(max_workers=4) as pool:
             futures = {pool.submit(_search_one, v): v for v in to_score}
             futures.update({pool.submit(_search_book, b): b for b in books})
             futures.update({pool.submit(_search_yt, m): m["id"] for m in yt_videos})

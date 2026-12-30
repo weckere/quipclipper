@@ -52,6 +52,10 @@ Every commit on `dev` that changes behaviour adds a line under **Unreleased**;
 - **Searches no longer starve the line index while it is being built.** Library searches
   piled up, none finished, and the build slowed from about 40 files a second to a few a
   minute.
+- **Big searches the line index can't narrow down no longer pile up.** With the index failed,
+  or for a query in Japanese, Chinese or Thai, every library search scores all the files, and
+  several at once stalled the server. Searches with more than 200 files to score line by line
+  now take turns: one runs, three wait, and one more is refused with `503` and `Retry-After`.
 - **The server stops promptly while the line index is being built or a library search is
   running**, instead of hanging until the service manager killed it. The build stops after
   the file it is on and resumes at the next start, running folder searches answer 503, and

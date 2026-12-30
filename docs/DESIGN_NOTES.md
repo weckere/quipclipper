@@ -559,6 +559,12 @@ interpreter lock around every SQLite step and waits its turn to get it back, so 
   the index is ready (no answer, where a partial one often has the line).
 - *Turns.* Searches that score any file line by line hold one semaphore meanwhile, so
   their number doesn't matter to the backfill.
+- *Turns outside the build too* (2026-12-30). When the index has failed, and for a query in
+  a script without spaces, a library search still scores everything, and nothing will make
+  a second try complete, so leaving files out would only hide lines. Such a search (over
+  `WHOLE_MAX` files) takes the same semaphore at any time. At most `WHOLE_SEARCHES` (4) are
+  under way, the one scoring included; the next answers 503, since each waiting one
+  keeps one of the server's request threads and enough of them would block every page.
 - *Stopping.* uvicorn runs the app's shutdown only after every open request has ended,
   so a flag set there never reached a search that took 40 minutes. The app now chains a
   handler before uvicorn's for SIGTERM and SIGINT that sets `LineIndex.stopping`. The

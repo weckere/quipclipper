@@ -276,6 +276,13 @@ include them, and `capped` is true. A query in a script written without spaces t
 out every file without machine transcript lines. Searches that do score line by line take
 turns meanwhile, one at a time.
 
+The rest of the time such a search scores every file, however many. One with more than 200
+files to score line by line (the index failed: `usable` is false; a query in a script
+written without spaces; that many machine transcripts, books and YouTube items) can take
+minutes on a big library, so these take turns: one runs and up to three wait. One more is
+refused at once with **503** and `Retry-After: 30`; ask again later, or search a smaller
+folder. Searches the index narrows down never wait for them.
+
 A search still running when the server is told to stop ends with **503** and `Retry-After`.
 
 For a folder set of 2000 or more media files (a whole library), the folder listing and
