@@ -419,7 +419,9 @@ more), so a fuller row's pads narrow, as in LeadStinger.
 
 - **Arrange.** Drag a pad onto a blank slot to fill it, between two pads, past a row's end,
   or into the gap between rows (or above the first, below the last) to start a new row; a
-  row left without pads goes. Audio files dropped on the board become new pads. **Blank
+  row left without pads goes. On a touch screen (or with a pen) **hold the pad, then drag**;
+  a swipe scrolls the page and a tap selects. Near the top or bottom of the window a drag
+  scrolls the page, and Esc puts the pad back. Audio files dropped on the board become new pads. **Blank
   before** puts a blank slot before the selected pad or blank, **Remove blank** takes one
   out, and **New row** moves the selected pad into a row of its own below. The pad
   inspector's arrows (←↑↓→) do what Ctrl/⌘+arrow does on the board.

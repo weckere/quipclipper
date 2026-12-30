@@ -55,6 +55,14 @@ Every commit on `dev` that changes behaviour adds a line under **Unreleased**;
   held seeks until a growing transcode reached them is gone: since 0.12.0 the player gets
   the whole file's playlist at once.
 
+### Hosted LeadStinger sets (M28)
+
+- **Pads can be dragged on a phone.** In the set editor, hold a pad for a moment, then drag
+  it: a copy follows the finger, the slot or gap it would land in is marked, and the page
+  scrolls when the finger nears its top or bottom. A swipe still scrolls and a tap still
+  selects. Mouse and pen drags now go the same way, and Esc drops the pad back where it was;
+  letting a pad go where it already is no longer counts as a change.
+
 ## [0.12.0] - 2026-12-11
 
 ### Fixed

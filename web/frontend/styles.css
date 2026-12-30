@@ -1421,11 +1421,12 @@ h3.set-label { margin-top: 0; }
 }
 .row-end { min-width: 0; }
 .row-gap { height: 10px; border-radius: var(--radius-sm); }
-.row-gap.drop-over { background: var(--accent-soft); outline: 2px dashed var(--accent-text); }
+.row-gap.drop-over, .row-end.drop-over { background: var(--accent-soft); outline: 2px dashed var(--accent-text); }
 .pad, .pad-blank {
   position: relative; min-height: 5.5rem; border-radius: 10px; overflow: hidden;
   display: flex; flex-direction: column; justify-content: space-between; gap: 0.3rem;
-  padding: 0.5rem 0.6rem; cursor: pointer; user-select: none;
+  padding: 0.5rem 0.6rem; cursor: pointer;
+  user-select: none; -webkit-user-select: none; -webkit-touch-callout: none;  /* holding a pad drags it */
 }
 .pad { background: var(--pad); color: var(--pad-ink); }
 .pad.action { background: color-mix(in srgb, var(--pad) 55%, var(--surface)); color: var(--text); }
@@ -1433,6 +1434,11 @@ h3.set-label { margin-top: 0; }
 .pad:focus-visible, .pad-blank:focus-visible { outline: 3px solid var(--accent-text); outline-offset: 2px; }
 .pad.selected, .pad-blank.selected { box-shadow: 0 0 0 3px var(--surface), 0 0 0 5px var(--accent-text); }
 .pad.dragging { opacity: 0.45; }
+.set-board.moving, .set-board.moving .pad, .set-board.moving .pad-blank { cursor: grabbing; }
+.set-board.drop-files { outline: 2px dashed var(--accent-text); }
+.pad-ghost {  /* the pad in hand: a copy under the pointer */
+  position: fixed; z-index: 30; pointer-events: none; opacity: 0.9; box-shadow: 0 0 0 2px var(--surface), 0 0 0 4px var(--accent-text);
+}
 .pad.drop-before { box-shadow: -6px 0 0 -2px var(--accent-text); }
 .pad.drop-after { box-shadow: 6px 0 0 -2px var(--accent-text); }
 .pad-blank.drop-over, .pad.drop-over { outline: 2px dashed var(--accent-text); background-color: var(--accent-soft); }

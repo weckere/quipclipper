@@ -24,6 +24,7 @@
   };
   const DEFAULT_COLUMNS = 5;
   const MAX_SLOT = 256;
+  const ROW_BAND = 10;  // px: the band above the first row and below the last that takes a drop
   const GAIN_DB_MAX = 24;
   const FADE_MAX = 10;
   const EMOJI_MAX_CHARS = 24;
@@ -407,6 +408,37 @@
     return { ...target, at };
   }
 
+  /** Where a drop at (x, y) goes, as a target in the grid as it is now; null: nowhere. `rows`
+   *  is the board as drawn: [{top, bottom, slots: [{left, right, blank}]}]. Between two rows
+   *  (or just above the first, below the last) is a new row, a band widened by `slop` on each
+   *  side; over a blank, that slot; over a pad, the gap on the nearer side of it; past a
+   *  row's last slot, the row's end. Between two slots counts as over the nearer one. */
+  function dropAt(rows, x, y, slop = 0) {
+    const n = rows.length;
+    for (let r = 0; r <= n && n; r++) {
+      const top = r ? rows[r - 1].bottom : rows[0].top - ROW_BAND;
+      const bottom = r < n ? rows[r].top : rows[n - 1].bottom + ROW_BAND;
+      if (y >= top - slop && y <= bottom + slop) return { kind: "row", row: r };
+    }
+    const row = rows.findIndex((line) => y > line.top && y < line.bottom);
+    if (row < 0) return null;
+    const { slots } = rows[row];
+    const away = (s) => Math.max(s.left - x, x - s.right, 0);
+    let at = 0;
+    slots.forEach((s, k) => { if (away(s) < away(slots[at])) at = k; });
+    const s = slots[at];
+    if (at === slots.length - 1 && x > s.right) return { kind: "gap", row, at: slots.length };
+    if (s.blank) return { kind: "slot", row, at };
+    return { kind: "gap", row, at: x > (s.left + s.right) / 2 ? at + 1 : at };
+  }
+
+  /** Whether dropping tile `i` on `target` (dropAt's) would leave it where it is. */
+  function staysPut(grid, i, target) {
+    const [row, at] = find(grid, i);
+    if (target.kind === "row") return grid[row].length === 1 && (target.row === row || target.row === row + 1);
+    return target.kind === "gap" && target.row === row && (target.at === at || target.at === at + 1);
+  }
+
   /** The tile's audible span: [start, end] in seconds of the file (end null: its end). */
   function trimOf(tile) {
     const start = typeof tile.trim_start === "number" ? tile.trim_start : 0;
@@ -417,7 +449,7 @@
   const api = {
     COLORS, COLOR_FILL, FIELDS, DEFAULT_COLUMNS, GAIN_DB_MAX, FADE_MAX, EditError,
     derive, put, find, take, gridOf, columnsOf, arrange, apply, pressOf, rowMove,
-    placeAfterTake, trimOf,
+    placeAfterTake, dropAt, staysPut, trimOf,
   };
   if (typeof module !== "undefined" && module.exports) module.exports = api;
   else root.SetGrid = api;

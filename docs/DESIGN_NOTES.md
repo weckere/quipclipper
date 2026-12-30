@@ -1036,6 +1036,12 @@ way LeadStinger arranges its own board, without a model of a tile:
   only its own fields, written as LeadStinger writes them (a default is left out); every
   other field goes back as it came. One exception: an action tile's `targets` name tiles by
   place, so they are renumbered when tiles move.
+- *Pads are dragged by pointer events.* The browser's own drag and drop never starts from a
+  touch, so mouse, pen and finger share one path, and `setgrid.js` `dropAt` turns a point on
+  the drawn board into a place (a pure function, tested under node). A mouse drags after a
+  few pixels; a finger or pen holds the pad for 450 ms first, the waveform's own long press,
+  so a swipe over the pads still scrolls the page and a tap selects. A drag handle on each
+  pad was the alternative: at phone width it takes room the title needs.
 - *An explicit Save, local undo.* Changes collect in the browser, with undo and redo over
   all of them, and Save writes the whole manifest naming the revision it was read at. A
   `409` writes nothing and lists the unsaved changes; the user reloads theirs, saves over

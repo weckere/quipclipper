@@ -7795,7 +7795,6 @@ async function loadStatus() {
 // meanwhile is a 409, and the editor shows what would be lost and asks (D-157).
 
 const SG = window.SetGrid;
-const SETS_MAX_SLOT = 256;
 const setEd = {
   id: null,            // the open set's id
   revision: 0,         // the revision its manifest was read at (base_revision of a Save)
@@ -7807,7 +7806,6 @@ const setEd = {
   pending: new Map(),  // media name -> Blob uploaded this session (re-sent if pruned)
   list: [],            // the sets' summaries, for the sidebar
   locked: false,
-  dragFrom: null,
 };
 
 const setManifest = () => setEd.history[setEd.at].manifest;
@@ -8048,6 +8046,7 @@ const padName = (tile, i) => (tile.title || "").trim() || `Pad ${i + 1}`;
 
 /** Draw the board, the toolbar's state and the inspector from the manifest on screen. */
 function setsRender() {
+  setsDragStop();  // a redraw (an upload finishing) replaces the pad being dragged
   const s = theSet();
   const grid = SG.gridOf(s);
   $("set-name").textContent = s.name;
@@ -8066,16 +8065,14 @@ function setsRender() {
   }
   const pad = setEd.sel && setEd.sel.kind === "pad" ? SG.find(grid, setEd.sel.tile) : null;
   if (pad) setEd.focus = pad;
-  board.appendChild(setsRowGap(0));
+  board.appendChild(setsRowGap());
   grid.forEach((row, r) => {
     const line = el("div", { className: "pad-row", role: "row" });
     line.style.setProperty("--slots", Math.max(cols, row.length));
     row.forEach((slot, a) => line.appendChild(slot === null ? setsBlankCell(r, a) : setsPadCell(s.tiles[slot], slot, r, a)));
-    const end = el("div", { className: "row-end", "aria-hidden": "true" });
-    setsDropTarget(end, () => ({ kind: "gap", row: r, at: SETS_MAX_SLOT }));
-    line.appendChild(end);
+    line.appendChild(el("div", { className: "row-end", "aria-hidden": "true" }));
     board.appendChild(line);
-    board.appendChild(setsRowGap(r + 1));
+    board.appendChild(setsRowGap());
   });
   if (!grid.length) {
     board.appendChild(el("p", { className: "muted set-empty", text: setEd.locked ? "No pads." : "No pads yet: Add pads… picks audio files, or drop them here." }));
@@ -8114,7 +8111,7 @@ function setsPadCell(tile, i, r, a) {
   const cell = el("div", {
     className: "pad" + (selected ? " selected" : "") + (tile.file ? "" : " action"),
     role: "gridcell", tabindex: "-1", "aria-selected": selected ? "true" : "false",
-    title: `${padName(tile, i)}: click to edit, double-click to play, drag to move`,
+    title: `${padName(tile, i)}: click to edit, double-click to play, drag to move (on a touch screen, hold it first)`,
     "aria-label": `${padName(tile, i)}, ${setsSlotLabel(r, a)}${flags.length ? `, ${flags.join(", ")}` : ""}`,
   });
   cell.dataset.row = r;
@@ -8126,24 +8123,6 @@ function setsPadCell(tile, i, r, a) {
   if (setsAud.tile === i && setsAud.node) cell.classList.add("playing");
   cell.addEventListener("click", () => setsSelect({ kind: "pad", tile: i }, [r, a]));
   cell.addEventListener("dblclick", () => setsAudition(i));
-  if (!setEd.locked) {
-    cell.draggable = true;
-    cell.addEventListener("dragstart", (e) => {
-      setEd.dragFrom = i;
-      e.dataTransfer.effectAllowed = "move";
-      e.dataTransfer.setData("text/plain", padName(tile, i));
-      cell.classList.add("dragging");
-    });
-    cell.addEventListener("dragend", () => { setEd.dragFrom = null; cell.classList.remove("dragging"); setsClearDrop(); });
-    // Over a pad: the gap before it (its left half) or after it (its right half).
-    setsDropTarget(cell, (e) => {
-      const rect = cell.getBoundingClientRect();
-      const after = e.clientX > rect.left + rect.width / 2;
-      cell.classList.toggle("drop-after", after);
-      cell.classList.toggle("drop-before", !after);
-      return { kind: "gap", row: r, at: after ? a + 1 : a };
-    }, true);
-  }
   return cell;
 }
 
@@ -8157,16 +8136,20 @@ function setsBlankCell(r, a) {
   cell.dataset.row = r;
   cell.dataset.at = a;
   cell.addEventListener("click", () => setsSelect({ kind: "blank", row: r, at: a }, [r, a]));
-  setsDropTarget(cell, () => ({ kind: "slot", row: r, at: a }));
   return cell;
 }
 
 /** A band between rows (and above the first, below the last): a drop there is a new row. */
-function setsRowGap(r) {
-  const gap = el("div", { className: "row-gap", "aria-hidden": "true" });
-  setsDropTarget(gap, () => ({ kind: "row", row: r }));
-  return gap;
-}
+const setsRowGap = () => el("div", { className: "row-gap", "aria-hidden": "true" });
+
+// Dragging a pad, by pointer events, so a mouse, a pen and a finger share one path (the
+// browser's own drag and drop never starts from a touch). A mouse drags once it has moved a
+// few pixels. A finger or pen holds the pad first (WF_HOLD_MS, as on the waveform): until
+// then a swipe scrolls the page and a tap selects. setgrid.js dropAt says where a point is.
+const SETS_TOUCH_SLOP_PX = 10;  // a finger that moves this far before the hold is up is scrolling
+const SETS_EDGE_PX = 64;        // near the window's edge a drag scrolls the page
+let setsDrag = null;            // the press on a pad: {id, tile, cell, held, x0, y0, x, y, lifted, moved, to, …}
+let setsDragged = false;        // the last press was a drag: the click that follows it isn't one
 
 function setsClearDrop() {
   for (const n of $("set-board").querySelectorAll(".drop-over, .drop-before, .drop-after")) {
@@ -8174,39 +8157,139 @@ function setsClearDrop() {
   }
 }
 
-/** Make `node` a drop target: `placeAt(event)` says where (in the grid as it is now). Pads
- *  dragged on the board move there; audio files dropped from elsewhere become new pads. */
-function setsDropTarget(node, placeAt, isPad = false) {
-  node.addEventListener("dragover", (e) => {
-    if (setEd.locked) return;
-    const files = e.dataTransfer.types.includes("Files");
-    if (setEd.dragFrom === null && !files) return;
-    e.preventDefault();
-    e.stopPropagation();
-    setsClearDrop();
-    if (setEd.dragFrom !== null) placeAt(e);
-    if (!isPad || files) node.classList.add("drop-over");
-  });
-  node.addEventListener("dragleave", () => node.classList.remove("drop-over", "drop-before", "drop-after"));
-  node.addEventListener("drop", (e) => {
-    if (setEd.locked) return;
-    e.preventDefault();
-    e.stopPropagation();
-    setsClearDrop();
-    if (e.dataTransfer.files.length && setEd.dragFrom === null) { setsAddFiles([...e.dataTransfer.files]); return; }
-    const from = setEd.dragFrom;
-    setEd.dragFrom = null;
-    if (from === null) return;
-    const grid = SG.gridOf(theSet());
-    const to = SG.placeAfterTake(grid, from, placeAt(e));
-    setsMove(from, to);
-  });
+/** Take the pad up: it dims in place and a copy follows the pointer. */
+function setsDragLift(d) {
+  d.lifted = true;
+  const rect = d.cell.getBoundingClientRect();
+  d.ghost = el("div", { className: "pad pad-ghost", "aria-hidden": "true" });
+  d.ghost.innerHTML = d.cell.innerHTML;
+  d.ghost.style.cssText = `${d.cell.style.cssText}; left: ${rect.left}px; top: ${rect.top}px; width: ${rect.width}px; height: ${rect.height}px`;
+  $("set-editor").appendChild(d.ghost);
+  d.cell.classList.add("dragging");
+  $("set-board").classList.add("moving");
+  $("set-board").setPointerCapture(d.id);
+  const tick = () => {
+    if (setsDrag !== d) return;
+    if (d.moved) setsDragScroll(d);
+    d.raf = requestAnimationFrame(tick);
+  };
+  d.raf = requestAnimationFrame(tick);
 }
+
+/** Held near the top or bottom of the window (or a side of a board that scrolls), scroll. */
+function setsDragScroll(d) {
+  const board = $("set-board"), box = board.getBoundingClientRect();
+  const pull = (v, lo, hi) => Math.max(-14, Math.min(14, (v < lo ? v - lo : v > hi ? v - hi : 0) / 4));
+  const was = [window.scrollY, board.scrollLeft];
+  window.scrollBy(0, pull(d.y, SETS_EDGE_PX, window.innerHeight - SETS_EDGE_PX));
+  board.scrollLeft += pull(d.x, Math.max(box.left, 0) + 16, Math.min(box.right, window.innerWidth) - 16);
+  if (window.scrollY !== was[0] || board.scrollLeft !== was[1]) setsDragTo(d);
+}
+
+/** The pad is over (d.x, d.y): move its copy there and mark where a drop would put it. */
+function setsDragTo(d) {
+  d.ghost.style.transform = `translate(${d.x - d.x0}px, ${d.y - d.y0}px)`;
+  setsClearDrop();
+  const lines = [...$("set-board").querySelectorAll(".pad-row")];
+  const cells = lines.map((line) => [...line.querySelectorAll("[role=gridcell]")]);
+  const rows = lines.map((line, r) => {
+    const { top, bottom } = line.getBoundingClientRect();
+    return { top, bottom, slots: cells[r].map((c) => {
+      const { left, right } = c.getBoundingClientRect();
+      return { left, right, blank: c.classList.contains("pad-blank") };
+    }) };
+  });
+  const box = $("set-board").getBoundingClientRect();
+  const inside = d.x > box.left - 16 && d.x < box.right + 16;
+  const at = inside ? SG.dropAt(rows, d.x, d.y, d.held ? 7 : 2) : null;
+  const grid = SG.gridOf(theSet());
+  d.to = at && !SG.staysPut(grid, d.tile, at) ? SG.placeAfterTake(grid, d.tile, at) : null;
+  if (!d.to) return;
+  if (at.kind === "row") $("set-board").querySelectorAll(".row-gap")[at.row].classList.add("drop-over");
+  else if (at.kind === "slot") cells[at.row][at.at].classList.add("drop-over");
+  else if (at.at < cells[at.row].length) cells[at.row][at.at].classList.add("drop-before");
+  else {
+    const last = cells[at.row][at.at - 1];
+    if (last.classList.contains("pad-blank")) lines[at.row].querySelector(".row-end").classList.add("drop-over");
+    else last.classList.add("drop-after");
+  }
+}
+
+/** Let go of the press without moving anything. */
+function setsDragStop() {
+  const d = setsDrag;
+  if (!d) return;
+  setsDrag = null;
+  clearTimeout(d.hold);
+  if (!d.lifted) return;
+  setsDragged = true;
+  cancelAnimationFrame(d.raf);
+  d.ghost.remove();
+  d.cell.classList.remove("dragging");
+  $("set-board").classList.remove("moving");
+  setsClearDrop();
+}
+
+$("set-board").addEventListener("pointerdown", (e) => {
+  setsDragged = false;
+  if (setsDrag) { setsDragStop(); return; }  // a second finger: a pinch, not a drag
+  const cell = e.target.closest(".pad");
+  if (!cell || setEd.locked || !e.isPrimary || e.button !== 0 || (e.pointerType === "mouse" && e.ctrlKey)) return;
+  const d = { id: e.pointerId, cell, held: e.pointerType !== "mouse",
+    tile: SG.gridOf(theSet())[+cell.dataset.row][+cell.dataset.at],
+    x0: e.clientX, y0: e.clientY, x: e.clientX, y: e.clientY, lifted: false, moved: false, to: null };
+  if (d.held) d.hold = setTimeout(() => { if (setsDrag === d) setsDragLift(d); }, WF_HOLD_MS);
+  setsDrag = d;
+});
+$("set-board").addEventListener("pointermove", (e) => {
+  const d = setsDrag;
+  if (!d || e.pointerId !== d.id) return;
+  if (!d.held && !e.buttons) { setsDragStop(); return; }  // let go outside the board
+  d.x = e.clientX;
+  d.y = e.clientY;
+  const far = Math.hypot(d.x - d.x0, d.y - d.y0);
+  if (!d.lifted) {
+    if (d.held) { if (far > SETS_TOUCH_SLOP_PX) setsDragStop(); return; }
+    if (far <= WF_DRAG_PX) return;
+    setsDragLift(d);
+  }
+  if (far > WF_DRAG_PX) d.moved = true;
+  if (d.moved) setsDragTo(d);
+});
+$("set-board").addEventListener("pointerup", (e) => {
+  const d = setsDrag;
+  if (!d || e.pointerId !== d.id) return;
+  setsDragStop();
+  if (d.to) setsMove(d.tile, d.to);
+  else if (d.lifted && !d.moved) {  // held, then let go where it was: a slow tap
+    setsSelect({ kind: "pad", tile: d.tile }, [+d.cell.dataset.row, +d.cell.dataset.at]);
+  }
+});
+$("set-board").addEventListener("pointercancel", (e) => { if (setsDrag && e.pointerId === setsDrag.id) setsDragStop(); });
+// Once a pad is up, the finger moves it: the page must not scroll, nor a click follow.
+$("set-board").addEventListener("touchmove", (e) => { if (setsDrag && setsDrag.lifted && e.cancelable) e.preventDefault(); }, { passive: false });
+$("set-board").addEventListener("touchend", (e) => { if (setsDragged && e.cancelable) e.preventDefault(); });
+$("set-board").addEventListener("contextmenu", (e) => { if (setsDrag && setsDrag.held) e.preventDefault(); });
+$("set-board").addEventListener("click", (e) => {
+  // detail 0: a screen reader's activation, with no pointer behind it.
+  if (setsDragged && e.detail) { setsDragged = false; e.stopPropagation(); }
+}, true);
+document.addEventListener("keydown", (e) => {
+  if (e.key === "Escape" && setsDrag && setsDrag.lifted) { e.preventDefault(); setsDragStop(); }
+});
+
+// Audio files dropped on the board from elsewhere become new pads, at the end of the set.
 $("set-board").addEventListener("dragover", (e) => {
-  if (!setEd.locked && e.dataTransfer.types.includes("Files")) e.preventDefault();
+  if (setEd.locked || !e.dataTransfer.types.includes("Files")) return;
+  e.preventDefault();
+  $("set-board").classList.add("drop-files");
+});
+$("set-board").addEventListener("dragleave", (e) => {
+  if (!$("set-board").contains(e.relatedTarget)) $("set-board").classList.remove("drop-files");
 });
 $("set-board").addEventListener("drop", (e) => {
   e.preventDefault();
+  $("set-board").classList.remove("drop-files");
   if (!setEd.locked && e.dataTransfer.files.length) setsAddFiles([...e.dataTransfer.files]);
 });
 

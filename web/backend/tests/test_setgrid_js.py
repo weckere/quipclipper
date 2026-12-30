@@ -39,7 +39,9 @@ const out = cases.map(({ manifest, ops }) => {
 const extra = JSON.parse(process.argv[2]);
 const moves = extra.moves.map(([grid, i, key]) => G.rowMove(grid, i, key));
 const after = extra.after.map(([grid, i, t]) => G.placeAfterTake(grid, i, t));
-process.stdout.write(JSON.stringify({ out, moves, after }));
+const drops = (extra.drops || []).map(([rows, x, y, slop]) => G.dropAt(rows, x, y, slop));
+const stays = (extra.stays || []).map(([grid, i, t]) => G.staysPut(grid, i, t));
+process.stdout.write(JSON.stringify({ out, moves, after, drops, stays }));
 """
 
 
@@ -166,6 +168,49 @@ def test_ctrl_arrow_places_and_drop_targets():
                    "tiles": [{"file": "", "title": str(i)} for i in range(4)]}]}
     up = se.apply(m, {"op": "move", "tile": 3, "to": got["moves"][1]})
     assert [t["title"] for t in up["sets"][0]["tiles"]] == ["0", "3", "1", "2"]
+
+
+@needs_frontend
+@needs_node
+def test_where_a_dragged_pad_lands():
+    """dropAt turns a point on the drawn board into a drop target, for mouse and touch."""
+    def slot(left, blank=False):
+        return {"left": left, "right": left + 60, "blank": blank}
+    rows = [{"top": 10, "bottom": 80, "slots": [slot(0), slot(70, True), slot(140)]},
+            {"top": 90, "bottom": 160, "slots": [slot(0), slot(70)]}]
+    points = {
+        (10, 40): {"kind": "gap", "row": 0, "at": 0},    # a pad's left half: before it
+        (50, 40): {"kind": "gap", "row": 0, "at": 1},    # its right half: after it
+        (100, 40): {"kind": "slot", "row": 0, "at": 1},  # a blank: fill it
+        (137, 40): {"kind": "gap", "row": 0, "at": 2},   # between two slots: the nearer
+        (300, 120): {"kind": "gap", "row": 1, "at": 2},  # past the row's end
+        (30, 85): {"kind": "row", "row": 1},             # between rows: a new row
+        (30, 5): {"kind": "row", "row": 0},
+        (30, 165): {"kind": "row", "row": 2},
+        (30, 200): None,                                 # off the board
+        (30, 75): {"kind": "gap", "row": 0, "at": 0},
+    }
+    drops = [[rows, x, y, 0] for x, y in points]
+    drops += [[rows, 30, 75, 7], [[], 5, 5, 0]]  # a finger's wider band; an empty board
+    g = [[0, None, 1], [2]]
+    stays = [[g, 0, {"kind": "gap", "row": 0, "at": 0}], [g, 0, {"kind": "gap", "row": 0, "at": 1}],
+             [g, 0, {"kind": "slot", "row": 0, "at": 1}], [g, 0, {"kind": "row", "row": 0}],
+             [g, 2, {"kind": "row", "row": 1}], [g, 2, {"kind": "row", "row": 2}],
+             [g, 2, {"kind": "row", "row": 0}]]
+    got = _node([], {"moves": [], "after": [], "drops": drops, "stays": stays})
+    assert got["drops"] == [*points.values(), {"kind": "row", "row": 1}, None]
+    assert got["stays"] == [True, True, False, False, True, True, False]
+
+
+@needs_frontend
+def test_a_pad_is_dragged_with_pointer_events():
+    """The browser's own drag and drop never starts from a touch, so a pad must not go back
+    to it, and a held pad must stop the page from scrolling."""
+    js = (FRONTEND / "app.js").read_text()
+    assert "draggable" not in js and "dragstart" not in js
+    for event in ("pointerdown", "pointermove", "pointerup", "pointercancel"):
+        assert f'$("set-board").addEventListener("{event}"' in js
+    assert re.search(r'\$\("set-board"\)\.addEventListener\("touchmove".*\{ passive: false \}', js)
 
 
 def _luminance(hex_colour: str) -> float:
