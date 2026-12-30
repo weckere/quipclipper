@@ -684,10 +684,23 @@ reads a null number as 0 would turn on the first track.
   auto-selection, so one there now, with the entry current, is the source. Otherwise the
   dual-keyed copy says which track it was: the one whose stored cues are byte-identical.
   Two identical copies, or none, leave the hit without the fields until the file is
-  indexed again. The answer is kept in memory and not written back: rewriting the entry would
-  change its mtime, which tells the line index to index it again. Rejected: probing each
-  file (slow on a cold pool, and it says what would be chosen now, not what was) and
-  re-extracting the library.
+  indexed again. It is not written into the entry: that would change the entry's mtime,
+  which tells the line index to index it again. Rejected: probing each file (slow on a cold
+  pool, and it says what would be chosen now, not what was) and re-extracting the library.
+- *Kept in a side file* (`sub_sources.json` in the state dir, D-190). Reading a head per hit,
+  and two whole entries for an older one, made the first search after every restart slow: 500
+  hits opened 1,120 entries, one after the other. Each record holds its entry's mtime and
+  counts only while that is the entry's. When the server starts, a background thread goes
+  through the library's listing and works out what is missing, reading the cache folder
+  only, so a line nobody searched for before is quick too; that is a full read of the older
+  entries once, and a stat each after that. A search that gets there first looks up its
+  missing ones in 8 threads. A source found from a sidecar is worked out each time: it opens
+  nothing, and a sidecar can be renamed with its mtime, and so the entry, unchanged. On a
+  generated library (8,000 files, 500 hits, 10 ms added to every open to stand for a slow
+  disk) the first search went from 14.2 s to 0.7 s, or 2.1 s before the thread has been
+  there, and later ones from 6.7 s to 0.4 s, nearly all of it the line search. Rejected:
+  rewriting the older entries with their mtime put back, which rewrites most of the cache to
+  save one small file, and hides a change from whatever goes by mtimes.
 
 **Trade-off accepted:** the CLI lost its interactive prompt for the no-English
 multi-track case; it now picks the top-scoring track and **echoes which track it

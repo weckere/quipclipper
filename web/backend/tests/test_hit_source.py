@@ -7,9 +7,11 @@ before the source was recorded gets it without a probe, an extraction or a rewri
 from __future__ import annotations
 
 import json
+import os
 import re
 import shutil
 import subprocess
+import threading
 from pathlib import Path
 
 import pytest
@@ -144,6 +146,126 @@ def test_an_old_entry_with_no_telling_copy_says_nothing(tmp_path, media):
     # Re-reading the file records it.
     cache.resolve(video, fresh=True)
     assert cache.source(video) == EMBEDDED
+
+
+# --- what was worked out is kept (sub_sources.json) ------------------------------------------
+
+def _old_library(tmp_path, media) -> Path:
+    """Both files indexed, their entries as an older version wrote them, no sources file.
+    Returns the sources file's path."""
+    c = _client(tmp_path, media)
+    c.post("/api/search/folder/index", params={"path": str(media)})
+    _make_old(tmp_path / "state")
+    store = tmp_path / "state" / sub_cache_mod.SOURCES_FILE
+    store.unlink(missing_ok=True)
+    return store
+
+
+def _no_entry_reads(monkeypatch):
+    def forbidden(*a, **k):
+        raise AssertionError("an entry was opened to name its source")
+
+    monkeypatch.setattr(SubtitleCache, "_stored_head", staticmethod(forbidden))
+    monkeypatch.setattr(SubtitleCache, "_raw_cues", staticmethod(forbidden))
+
+
+def test_after_a_restart_a_search_opens_no_entry_for_the_source(tmp_path, media, monkeypatch):
+    store = _old_library(tmp_path, media)
+    first = _folder(_client(tmp_path, media), media)
+    assert store.exists()
+    _no_entry_reads(monkeypatch)
+    again = _folder(_client(tmp_path, media), media)
+    assert again == first
+    assert _fields(again["embedded.mkv"]) == EMBEDDED
+    assert _fields(again["side.mkv"]) == SIDECAR
+
+
+def test_the_server_works_the_sources_out_when_it_starts(tmp_path, media, monkeypatch):
+    store = _old_library(tmp_path, media)
+    app = create_app(Settings.from_env({
+        "QC_MEDIA_ROOTS": str(media), "QC_STATE_DIR": str(tmp_path / "state"),
+        "QC_INDEX_CHECK_INTERVAL": "0", "QC_TRANSCRIBE": "off", "QC_UPDATE_CHECK": "0"}))
+    with TestClient(app) as c:
+        for t in threading.enumerate():
+            if t.name == "qc-listing-warm":
+                t.join(30)
+        assert len(json.loads(store.read_text())["entries"]) == 2
+        _no_entry_reads(monkeypatch)
+        hits = _folder(c, media)
+    assert _fields(hits["embedded.mkv"]) == EMBEDDED
+    assert _fields(hits["side.mkv"]) == SIDECAR
+
+
+def test_a_changed_entry_is_not_answered_from_its_old_record(tmp_path, media):
+    video = media / "embedded.mkv"
+    cache = SubtitleCache(tmp_path / "state")
+    cues = cache.resolve(video)
+    entry = cache._cache_path(video)
+    assert cache.source(video) == EMBEDDED
+    cache.save_sources()
+    # Written again under the same name while no server had the record loaded.
+    before = entry.stat().st_mtime_ns
+    entry.write_text(entry.read_text().replace('"track": 2', '"track": 7'))
+    os.utime(entry, ns=(before + 10**9, before + 10**9))
+    later = SubtitleCache(tmp_path / "state")
+    assert later.source(video) == {"source": "embedded", "track": 7}
+    # And by the cache itself: the record goes with the write, whatever the mtime.
+    later._write(entry, video, cues, None, source={"source": "embedded", "track": 4})
+    os.utime(entry, ns=(before + 10**9, before + 10**9))
+    assert later.source(video) == {"source": "embedded", "track": 4}
+
+
+def test_a_renamed_sidecar_is_named_as_it_is_now(tmp_path, media):
+    _old_library(tmp_path, media)
+    video = media / "side.mkv"
+    cache = SubtitleCache(tmp_path / "state")
+    assert cache.source(video) == SIDECAR
+    cache.save_sources()
+    (media / "side.en.srt").rename(media / "side.eng.srt")  # same mtime: same entry
+    for c in (cache, SubtitleCache(tmp_path / "state")):
+        assert c.source(video) == {"source": "sidecar", "sidecar": "side.eng.srt"}
+
+
+@pytest.mark.parametrize("text", ["", "{", "[]", '{"version": 99, "entries": {}}',
+                                  '{"version": 1, "entries": {"x.json": 3}}',
+                                  '{"version": 1, "entries": []}'])
+def test_a_damaged_sources_file_is_made_again(tmp_path, media, text):
+    store = _old_library(tmp_path, media)
+    store.write_text(text)
+    cache = SubtitleCache(tmp_path / "state")
+    assert cache.source(media / "embedded.mkv") == EMBEDDED
+    cache.save_sources()
+    assert len(json.loads(store.read_text())["entries"]) == 1
+
+
+def test_records_of_entries_that_are_gone_are_dropped(tmp_path, media):
+    store = _old_library(tmp_path, media)
+    cache = SubtitleCache(tmp_path / "state")
+    files = [(media / "embedded.mkv", []), (media / "side.mkv", [media / "side.en.srt"])]
+    cache.learn_sources(files)
+    entry = cache._cache_path(media / "embedded.mkv")
+    assert entry.name in json.loads(store.read_text())["entries"]
+    entry.unlink()
+    SubtitleCache(tmp_path / "state").learn_sources(files)
+    assert set(json.loads(store.read_text())["entries"]) == {
+        cache._cache_path(media / "side.mkv").name}
+
+
+def test_working_the_sources_out_can_be_stopped_and_goes_on(tmp_path, media):
+    store = _old_library(tmp_path, media)
+    ticks = []
+
+    def tick():
+        ticks.append(1)
+        if len(ticks) == 2:
+            raise RuntimeError("stopping")
+
+    files = [(media / "embedded.mkv", []), (media / "side.mkv", [media / "side.en.srt"])]
+    with pytest.raises(RuntimeError):
+        SubtitleCache(tmp_path / "state").learn_sources(files, tick)
+    assert len(json.loads(store.read_text())["entries"]) == 1  # what it had is kept
+    SubtitleCache(tmp_path / "state").learn_sources(files)
+    assert len(json.loads(store.read_text())["entries"]) == 2
 
 
 def test_the_head_still_reads_with_the_source_in_it(tmp_path, media):

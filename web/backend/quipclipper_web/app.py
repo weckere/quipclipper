@@ -2150,8 +2150,10 @@ def create_app(settings: Settings | None = None,
         """List the whole library once the server is up, as a search of every root
         would (what LineFinder and the web app's Whole library send), and start the line
         index's search workers, so the first such search after a restart doesn't wait
-        ~20 s for the folders, the stats and the processes. A background thread, I/O at
-        idle priority; nothing is kept for a small library."""
+        ~20 s for the folders, the stats and the processes. Then find which subtitles each
+        indexed file's lines came from, where that isn't on record yet (from the cache
+        alone; once per entry, not per start). A background thread, I/O at idle priority;
+        no listing is kept for a small library."""
         index_changes_mod.lower_thread_priority()
         try:
             folders = [_resolve(str(r)) for r in settings.media_roots]
@@ -2160,8 +2162,14 @@ def create_app(settings: Settings | None = None,
                 return  # a search of these would be refused or read books: nothing to warm
             stored = transcripts.names() if stt_on else {}
             key, build = _listing_parts(folders, set(), stored)
-            listings.warm(key, build, lambda x: len(x[0]))
+            found, _ = listings.warm(key, build, lambda x: len(x[0]))
             lines.warm()  # and the line index's worker processes
+
+            def _breathe() -> None:  # let go of the interpreter lock between files
+                _unless_stopping()
+                time.sleep(0.001)
+
+            sub_cache.learn_sources(found, tick=_breathe)
         except Exception as exc:  # noqa: BLE001 - only a head start: the search lists itself
             if lines.stopping.is_set():
                 return
@@ -2415,16 +2423,24 @@ def create_app(settings: Settings | None = None,
         # Which subtitles each came from: looked up for the hits shown alone, the same
         # way whether the line index or a line-by-line search found them.
         by_path = {str(x[0]): x for x in videos}
-        sources: dict[str, dict] = {}
+
+        def _source_of(name: str) -> dict:
+            _unless_stopping()
+            x = by_path[name]
+            return sub_cache.source(x[0], x[3], x[1], cached)
+
+        # In threads: an entry whose source isn't on record yet is read from the disk.
+        wanted = list(dict.fromkeys(h["path"] for h in shown
+                                    if not h.get("machine") and h["path"] in by_path))
+        with ThreadPoolExecutor(max_workers=8) as pool:
+            sources = dict(zip(wanted, pool.map(_source_of, wanted)))
+        sub_cache.save_sources()
         for h in shown:
             del h["_fit"]  # a sort key only, not part of the response
             if h.get("machine"):
                 h["source"] = "machine"
-            elif (x := by_path.get(h["path"])) is not None:
-                if h["path"] not in sources:
-                    _unless_stopping()
-                    sources[h["path"]] = sub_cache.source(x[0], x[3], x[1], cached)
-                h.update(sources[h["path"]])
+            else:
+                h.update(sources.get(h["path"], {}))
             _with_link(h, _item_link(h["path"], sel=(h["start"], h["end"])))
 
         return {

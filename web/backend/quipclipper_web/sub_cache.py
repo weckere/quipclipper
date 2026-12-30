@@ -28,6 +28,11 @@ The head of an entry for the auto-selected subtitles also records which ones wer
 selected (``from``: an embedded track's number or a sidecar's name), so a search hit can
 say so. For an entry written before that, :meth:`SubtitleCache.source` works it out from
 what is at hand, without a probe or an extraction, and never rewrites the entry.
+
+What was read or worked out is kept in ``sub_sources.json`` beside the cache folder, so
+naming the source of 500 hits opens no entry, after a restart either. Each record holds the
+entry's own mtime and counts only while that is the entry's. The file is an aid: without it
+(or with a damaged one) every answer is found again.
 """
 
 from __future__ import annotations
@@ -38,7 +43,7 @@ import json
 import os
 import tempfile
 import threading
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from pathlib import Path
 
 from quipclipper.models import Cue
@@ -54,6 +59,9 @@ _HEAD = 4096
 _VIDEO_PREFIX = '{"video": '
 _TRACK_PREFIX = ', "track": '
 _FROM_PREFIX = ', "from": '
+SOURCES_FILE = "sub_sources.json"
+_SOURCES_VERSION = 1
+_SOURCES_SAVE_EVERY = 2000  # files, while learn_sources goes through a library
 _CUES_KEY = b'"cues": '  # never inside a path or a name: JSON escapes their quotes
 # The explicit tracks tried for an entry that doesn't record its track (older ones).
 _GUESS_TRACKS = tuple(str(t) for t in range(16))
@@ -75,9 +83,13 @@ class SubtitleCache:
         # video path -> the mtime of its subtitle source as last read from the disk, for
         # a big folder search that lists the files but doesn't stat each again (M27).
         self._seen_mtime: dict[str, float] = {}
-        # entry name -> its source, for older entries that don't record it (see source).
-        self._derived: dict[str, dict] = {}
         self._dir.mkdir(parents=True, exist_ok=True)
+        # entry name -> (the entry's mtime in ns, its source, or None when its head doesn't
+        # record one and no track was worked out): see source and save_sources.
+        self._sources_path = cache_dir / SOURCES_FILE
+        self._sources = self._load_sources()
+        self._sources_lock = threading.Lock()
+        self._sources_dirty = False
         # Server-wide subtitle-language preference (B14) used when auto-selecting
         # (track is None). Kept fixed so the "auto" cache key stays consistent
         # across search / pre-indexing regardless of any per-request override.
@@ -201,20 +213,95 @@ class SubtitleCache:
         """Which subtitles ``video``'s auto-selected cues came from, as a search hit's
         fields (:attr:`quipclipper.subtitles.ResolvedSubtitles.source`), or ``{}`` when
         that isn't known. ``entry``, ``siblings`` and ``names``: as :meth:`index_entry`
-        gives and takes them. Never probes or extracts."""
+        gives and takes them. Never probes or extracts, and opens the entry only the
+        first time (what it finds is kept: :meth:`save_sources`)."""
         if entry is None:
             entry = self.index_entry(video, siblings, names)[1]
             if entry is None:
                 return {}
-        stored = self._stored_source(self._dir / entry)
-        if stored is not None:
-            return stored
-        got = self._derived.get(entry)
-        if got is None:
-            got = self._derive_source(video, entry, siblings, names)
-            if got:  # not kept when unknown: opening the file may settle it
-                self._derived[entry] = got
+        try:
+            # Before the entry is read: if it is replaced meanwhile, the record is out of
+            # date, never the other way round.
+            stamp = (self._dir / entry).stat().st_mtime_ns
+        except OSError:
+            return {}
+        known = self._sources.get(entry)
+        if known is None or known[0] != stamp:
+            known = (stamp, self._stored_source(self._dir / entry))
+            self._learn_source(entry, known)
+        if known[1] is not None:
+            return known[1]
+        got = self._derive_source(video, entry, siblings, names)
+        # Kept for a track only. A sidecar is found from the listing without opening
+        # anything, and may be renamed with its mtime, and so the entry, unchanged. An
+        # unknown one may be settled by opening the file.
+        if got.get("source") == "embedded":
+            self._learn_source(entry, (stamp, got))
         return got
+
+    def _learn_source(self, entry: str, record: tuple[int, dict | None]) -> None:
+        with self._sources_lock:
+            self._sources[entry] = record
+            self._sources_dirty = True
+
+    def _forget_source(self, entry: str) -> None:
+        with self._sources_lock:
+            if self._sources.pop(entry, None) is not None:
+                self._sources_dirty = True
+
+    def _load_sources(self) -> dict[str, tuple[int, dict | None]]:
+        try:
+            data = json.loads(self._sources_path.read_text())
+            if data["version"] != _SOURCES_VERSION:
+                return {}
+            return {name: (int(stamp), None if source is None else dict(source))
+                    for name, (stamp, source) in data["entries"].items()}
+        except (OSError, ValueError, KeyError, TypeError, AttributeError):
+            return {}
+
+    def save_sources(self) -> None:
+        """Write out what :meth:`source` learned since the last time, if anything
+        (atomically: temp file + rename)."""
+        with self._sources_lock:
+            if not self._sources_dirty:
+                return
+            self._sources_dirty = False
+            payload = json.dumps({"version": _SOURCES_VERSION, "entries": self._sources},
+                                 separators=(",", ":"))
+            tmp = None
+            try:
+                fd, tmp = tempfile.mkstemp(dir=self._sources_path.parent, suffix=".tmp")
+                with os.fdopen(fd, "w") as f:
+                    f.write(payload)
+                os.replace(tmp, self._sources_path)
+            except OSError:  # a full disk, say: the answers stay in memory
+                if tmp is not None:
+                    with contextlib.suppress(OSError):
+                        os.unlink(tmp)
+
+    def learn_sources(self, files: Iterable[tuple[Path, list[Path]]],
+                      tick: Callable[[], None] = lambda: None) -> None:
+        """Find the source of every indexed file of ``files`` (each with its sidecars, as a
+        listing gives them) that isn't known yet, so no search has to: the server's
+        start-up, in the background. Takes each subtitle source's mtime as last read, so
+        after a listing that read them it touches the cache folder only. ``tick`` is called
+        before each file, and may raise to stop; what was learned is written out now and
+        then, so the next start goes on from there."""
+        names = self.entry_names()
+        with self._sources_lock:  # entries that went while the server was down
+            for gone in self._sources.keys() - names:
+                del self._sources[gone]
+                self._sources_dirty = True
+        try:
+            for i, (video, siblings) in enumerate(files, 1):
+                tick()
+                entry = self.index_entry(video, siblings, names, seen=True)[1]
+                if entry is not None:
+                    self.source(video, entry, siblings, names)
+                if i % _SOURCES_SAVE_EVERY == 0:
+                    self.save_sources()
+        finally:
+            self.save_sources()
 
     def _derive_source(self, video: Path, entry: str, siblings: list[Path] | None,
                        names: set[str] | None) -> dict:
@@ -406,6 +493,7 @@ class SubtitleCache:
         return True
 
     def _unindex(self, name: str) -> None:
+        self._forget_source(name)
         if self.lines is not None and name.endswith(".json"):
             self.lines.remove(name)
 
@@ -454,6 +542,7 @@ class SubtitleCache:
             with os.fdopen(fd, "w") as f:
                 f.write(payload)
             os.replace(tmp, cp)
+            self._forget_source(cp.name)
             self._own(video, cp.name)
             if self.lines is not None:
                 if track is None:

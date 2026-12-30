@@ -28,7 +28,9 @@ Every commit on `dev` that changes behaviour adds a line under **Unreleased**;
   name), so an app can have that very track turned on when it plays the line. The CLI prints
   it after the score, and the web app shows it on hovering over a match's time. Files indexed
   before get it without being indexed again, except where the cache can't tell which track it
-  was; index such a file again to have it.
+  was; index such a file again to have it. The server works this out once, in the background
+  after it starts, and keeps it, so a search with hundreds of hits doesn't wait for it, after
+  a restart either.
 
 ### Changed
 

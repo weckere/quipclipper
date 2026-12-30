@@ -249,7 +249,8 @@ then works it out from what it has cached, without reading the media: a sidecar 
 file now is the one, else the track whose own cached copy holds the same lines. When neither
 settles it (no such copy, or two tracks with the same lines), its hits have none of the three
 until the file is indexed again (`POST /api/items/subtitles/reindex`, or `index.build --force`
-for a folder). Nothing is re-indexed for this by itself.
+for a folder). Nothing is re-indexed for this by itself. What it works out is kept in the state
+dir (`sub_sources.json`; deleting it only means working it out again).
 
 #### The line index
 

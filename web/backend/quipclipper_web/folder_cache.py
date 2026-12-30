@@ -60,14 +60,16 @@ class ListingCache:
         return listing, False
 
     def warm(self, key: Hashable, build: Callable[[bool], Any],
-             size: Callable[[Any], int]) -> None:
+             size: Callable[[Any], int]) -> Any:
         """Build ``key``'s listing now with ``build(True)`` (every mtime read) and keep it
         if it is big enough, unless one is kept already: a search's head start (the
-        server lists the whole library when it starts)."""
+        server lists the whole library when it starts). Returns the listing."""
         with self._lock:
             if key in self._kept:
-                return
-        self._keep(key, build(True), size)
+                return self._kept[key][0]
+        listing = build(True)
+        self._keep(key, listing, size)
+        return listing
 
     def _keep(self, key: Hashable, listing: Any, size: Callable[[Any], int]) -> None:
         with self._lock:
