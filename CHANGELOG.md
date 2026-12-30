@@ -11,16 +11,6 @@ Every commit on `dev` that changes behaviour adds a line under **Unreleased**;
 
 ## [Unreleased]
 
-### Hosted LeadStinger sets (M28)
-
-- **Actions that reach into another set survive an upload.** Each set of a multi-set
-  `.lsset` still becomes a hosted set of its own, but an action's targets in the file's other
-  sets are now kept as links to those hosted sets instead of being dropped with a warning.
-  They follow the pad when it is moved or edited there; when the pad or its set is gone, the
-  target stays and the set editor says so (`links` in `GET /api/sets/{id}`). **With linked
-  sets** beside Download (`sets.download --linked`, `?linked=true`) writes a set and every
-  set its actions reach into as one `.lsset`, whose actions work in LeadStinger.
-
 ### Machine transcription (M21)
 
 - **A transcription carries on after a server restart.** The transcriptions running or
@@ -130,6 +120,13 @@ Every commit on `dev` that changes behaviour adds a line under **Unreleased**;
   the trim handles have values before the clip is decoded.
 - **The sets list is readable on a phone.** On a narrow screen a set's name and details were
   squeezed to one letter per line by the row's actions; the actions now go under the name.
+- **Actions that reach into another set survive an upload.** Each set of a multi-set
+  `.lsset` still becomes a hosted set of its own, but an action's targets in the file's other
+  sets are now kept as links to those hosted sets instead of being dropped with a warning.
+  They follow the pad when it is moved or edited there; when the pad or its set is gone, the
+  target stays and the set editor says so (`links` in `GET /api/sets/{id}`). **With linked
+  sets** beside Download (`sets.download --linked`, `?linked=true`) writes a set and every
+  set its actions reach into as one `.lsset`, whose actions work in LeadStinger.
 
 ## [0.12.0] - 2026-12-11
 
