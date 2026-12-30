@@ -1153,9 +1153,10 @@ def test_play_waits_until_the_playback_has_really_started(fake, tmp_path, known,
     start = 61 * jellyfin.TICKS
     # Sent only once the position had moved from where the play started it.
     assert fake.general_at[0] > start
-    # Look 1 is the play's own; 2-4 show the item frozen at the start; 5 shows it moved,
-    # so the wait slept three polls; look 6 confirms the stream, with no more sleep.
-    assert len(asked) == 6 and clock == [jellyfin.SUBTITLE_POLL] * 3
+    # Look 1 is the play's own; 2-4 show the item frozen at the start; 5 shows it moved
+    # (three polls); four more polls let it settle; the last look confirms the stream.
+    settle = int(jellyfin.SUBTITLE_SETTLE / jellyfin.SUBTITLE_POLL)
+    assert len(asked) == 6 + settle and clock == [jellyfin.SUBTITLE_POLL] * (3 + settle)
 
 
 def test_play_gives_up_on_subtitles_when_the_client_never_plays(fake, tmp_path, known,
@@ -1166,7 +1167,8 @@ def test_play_gives_up_on_subtitles_when_the_client_never_plays(fake, tmp_path, 
     out = _play_subs(_playing(_client(_env(fake, tmp_path, root))), ep, subtitles="eng")
     assert out["command"] == "play" and out["subtitles"]["set"] is False
     assert "didn't start playing the file" in out["subtitles"]["note"]
-    assert sum(clock) <= jellyfin.SUBTITLE_WAIT and fake.general == []
+    assert sum(clock) <= jellyfin.SUBTITLE_WAIT + jellyfin.SUBTITLE_SETTLE
+    assert fake.general == []
 
 
 def test_play_reported_but_never_moving_is_not_started(fake, tmp_path, known, clock):
@@ -1175,7 +1177,7 @@ def test_play_reported_but_never_moving_is_not_started(fake, tmp_path, known, cl
     fake.advance = False  # the item shows, its position never moves (a stale report)
     out = _play_subs(_playing(_client(_env(fake, tmp_path, root))), ep, subtitles="eng")
     assert out["subtitles"]["set"] is False and fake.general == []
-    assert sum(clock) <= jellyfin.SUBTITLE_WAIT
+    assert sum(clock) <= jellyfin.SUBTITLE_WAIT + jellyfin.SUBTITLE_SETTLE
 
 
 def test_play_leaves_the_language_on_when_the_client_already_shows_it(fake, tmp_path,
@@ -1201,7 +1203,7 @@ def test_play_leaves_the_language_on_when_the_client_already_shows_it(fake, tmp_
     assert [b["Arguments"]["Index"] for _, b in fake.general] == ["5"]
 
 
-def test_play_confirms_the_subtitles_and_sends_once_more(fake, tmp_path, known, clock):
+def test_play_confirms_the_subtitles_and_sends_again(fake, tmp_path, known, clock):
     root, ep = known
     fake.streams[EP_ID] = EP_STREAMS
     c = _playing(_client(_env(fake, tmp_path, root)))
@@ -1209,20 +1211,96 @@ def test_play_confirms_the_subtitles_and_sends_once_more(fake, tmp_path, known, 
     fake.sessions, fake.sub_rejects = _sub_tv(), 1
     out = _play_subs(c, ep, subtitles="eng")
     assert out["subtitles"]["set"] is True and len(fake.general) == 2
-    # It drops both: not set, and the note says what it reports.
+    # It drops them all: not set, and the note says what it reports.
     fake.general.clear()
-    fake.sessions, fake.sub_rejects = _sub_tv(), 2
+    fake.sessions, fake.sub_rejects = _sub_tv(), 3
     out = _play_subs(c, ep, subtitles="eng")
-    assert out["subtitles"]["set"] is False and len(fake.general) == 2
+    assert out["subtitles"]["set"] is False and len(fake.general) == 3
     assert out["subtitles"]["index"] == 5
-    assert out["subtitles"]["note"] == ("Sent SetSubtitleStreamIndex twice, but the client "
-                                        "still reports none on, not stream 5.")
+    assert out["subtitles"]["note"] == ("Sent SetSubtitleStreamIndex 3 times, but the "
+                                        "client still reports none on, not stream 5.")
     # A client that never reports its subtitle stream can't be confirmed either.
     fake.general.clear()
     fake.sessions, fake.sub_reports = _sub_tv(), False
     out = _play_subs(c, ep, subtitles="eng")
-    assert out["subtitles"]["set"] is False and len(fake.general) == 2
-    assert sum(clock) <= 3 * jellyfin.SUBTITLE_WAIT  # every wait stayed bounded
+    assert out["subtitles"]["set"] is False and len(fake.general) == 3
+    assert sum(clock) <= 3 * jellyfin.SUBTITLE_TOTAL  # every play stayed bounded
+
+
+class SlowTv:
+    """A client at each moment of the fake clock (``slept``), as Jellyfin for Android TV was
+    seen to be: ``position(t)`` is what it reports ``t`` seconds after the play (None:
+    paused), and a subtitle command before ``ready`` seconds turns subtitles off."""
+
+    def __init__(self, slept, position, ready):
+        self.slept, self.position, self.ready = slept, position, ready
+        self.shows = None
+        self.sent: list[float] = []  # when each command came
+
+    def sessions(self, active_within=0):
+        pos = self.position(sum(self.slept))
+        return [{"Id": "tv", "NowPlayingItem": {"Id": EP_ID}, "PlayState": {
+            "IsPaused": pos is None, "PositionTicks": int((pos or 0) * jellyfin.TICKS),
+            "SubtitleStreamIndex": self.shows}}]
+
+    def media_sources(self, item_id):
+        return [{"Id": item_id, "MediaStreams": EP_STREAMS}]
+
+    def command(self, session_id, name, arguments):
+        self.sent.append(sum(self.slept))
+        self.shows = int(arguments["Index"]) if self.sent[-1] >= self.ready else -1
+
+    def turn_on(self):
+        return jellyfin.turn_on_subtitles(self, _sub_tv()[0], EP_ID, "eng")
+
+
+def _from(start, at=61.0):
+    """Frozen at ``at`` until ``start`` seconds after the play, then playing."""
+    return lambda t: at + max(0.0, t - start)
+
+
+def test_the_first_subtitle_command_waits_for_the_players_tracks(clock):
+    # The position moves at 1.5 s; a command is taken only from 2.5 s on.
+    tv = SlowTv(clock, _from(1.0), ready=2.5)
+    out = tv.turn_on()
+    assert out["set"] is True and out["note"] is None
+    assert tv.sent == [1.5 + jellyfin.SUBTITLE_SETTLE]  # one command, and it was taken
+
+
+def test_a_client_that_seldom_reports_its_position_still_gets_its_subtitles(clock):
+    # 0, then the start of the play, then nothing new for 10 s.
+    tv = SlowTv(clock, lambda t: 0.0 if t < 1.5 else 61.0 + 10 * (t // 10), ready=2.5)
+    assert tv.turn_on()["set"] is True
+    assert tv.sent == [1.5 + jellyfin.SUBTITLE_SETTLE]
+
+
+def test_a_pause_or_a_position_that_goes_back_starts_the_wait_over(clock):
+    def paused(t):  # plays from 0.5 s, paused at 2 s, plays on from 4 s
+        return None if 2.0 <= t < 4.0 else 61.0 + t
+
+    tv = SlowTv(clock, paused, ready=0.0)
+    assert tv.turn_on()["set"] is True
+    assert tv.sent == [4.5 + jellyfin.SUBTITLE_SETTLE]
+    clock.clear()
+    # An earlier playback of the same file is still reported for the first 1.5 s.
+    tv = SlowTv(clock, lambda t: 900.0 + t if t < 1.5 else 60.0 + t, ready=0.0)
+    assert tv.turn_on()["set"] is True
+    assert tv.sent == [2.0 + jellyfin.SUBTITLE_SETTLE]
+
+
+def test_a_slow_file_gets_a_third_command(clock):
+    tv = SlowTv(clock, _from(1.0), ready=10.0)
+    assert tv.turn_on()["set"] is True
+    assert len(tv.sent) == 3 == jellyfin.SUBTITLE_SENDS
+    assert sum(clock) <= jellyfin.SUBTITLE_TOTAL
+
+
+def test_a_late_start_leaves_less_time_for_the_commands(clock):
+    tv = SlowTv(clock, _from(14.0), ready=1000.0)
+    out = tv.turn_on()
+    assert out["set"] is False and len(tv.sent) == 2
+    assert "Sent SetSubtitleStreamIndex 2 times" in out["note"]
+    assert sum(clock) <= jellyfin.SUBTITLE_TOTAL
 
 
 def test_play_seek_sets_subtitles_at_once(fake, tmp_path, known, clock):

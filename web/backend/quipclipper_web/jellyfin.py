@@ -364,11 +364,20 @@ SUBTITLE_COMMAND = "SetSubtitleStreamIndex"
 # How long a play waits for the client to start playing the item before it gives up on
 # subtitles (the play itself has already been sent), and how often it asks.
 # 15 s: a client reports its position every few seconds, and a play is taken as started
-# only once that position has moved (LineFinder gives the whole request 30 s).
+# only once that position has moved.
 SUBTITLE_WAIT = 15.0
 SUBTITLE_POLL = 0.5
-# After the command: how long to wait for the client to report the stream on (each try).
+# How long it must have been playing before the first command. Jellyfin for Android TV reports
+# a moving position (about 1.4 s after the play) a little before its player has the file's
+# subtitle tracks; a command in between fails, and the client then turns subtitles off.
+SUBTITLE_SETTLE = 2.0
+# After the command: how long to wait for the client to report the stream on (each try), and
+# how many times the command is sent at most.
 SUBTITLE_CONFIRM = 4.0
+SUBTITLE_SENDS = 3
+# The most all of it takes, whatever the client does: a late start leaves less time for the
+# sends (LineFinder gives the whole request 30 s).
+SUBTITLE_TOTAL = 23.0
 # The clock and sleep the wait uses: module attributes so tests replace them (no real sleeps).
 _monotonic = time.monotonic
 _sleep = time.sleep
@@ -467,13 +476,17 @@ def wait_playing(client: JellyfinClient, session_id: str, item_id: str,
 
 
 def wait_started(client: JellyfinClient, session_id: str, item_id: str,
-                 within: float = SUBTITLE_WAIT) -> dict | None:
-    """The session once this play of ``item_id`` has really started: the item is its
-    NowPlayingItem, not paused, and its PositionTicks went up between two looks. A client
-    reports the item at once, before its player has the file's tracks (a subtitle command
-    then fails), and may still show it from an earlier playback; neither moves the
-    position, so both are passed over. None when it doesn't start within ``within``."""
+                 within: float = SUBTITLE_WAIT, settle: float = SUBTITLE_SETTLE) -> dict | None:
+    """The session once this play of ``item_id`` has really started and gone on for
+    ``settle`` seconds: the item is its NowPlayingItem, not paused, and its PositionTicks
+    went up between two looks, that long ago. A client reports the item at once, before its
+    player has the file's tracks (a subtitle command then fails), and may still show it from
+    an earlier playback; neither moves the position, so both are passed over. The time is
+    ours, not the position's: a client reports that only every few seconds, and the first
+    report can jump from 0 to where the play starts. Pausing, or a position that goes back,
+    starts the wait over. None when it hasn't started within ``within`` (plus ``settle``)."""
     last: list[float | None] = [None]
+    since: list[float | None] = [None]  # when the position was first seen to move
 
     def probe():
         s = _session(client, session_id)
@@ -481,12 +494,15 @@ def wait_started(client: JellyfinClient, session_id: str, item_id: str,
         pos = play.get("PositionTicks")
         if not s or (s.get("NowPlayingItem") or {}).get("Id") != item_id \
                 or play.get("IsPaused") or not isinstance(pos, (int, float)):
-            last[0] = None
+            last[0] = since[0] = None
             return None
-        moved = last[0] is not None and pos > last[0]
+        if last[0] is not None and pos < last[0]:
+            since[0] = None
+        elif last[0] is not None and pos > last[0] and since[0] is None:
+            since[0] = _monotonic()
         last[0] = pos
-        return s if moved else None
-    return _poll(probe, within)
+        return s if since[0] is not None and _monotonic() - since[0] >= settle else None
+    return _poll(probe, within + settle)
 
 
 def wait_subtitle(client: JellyfinClient, session_id: str, index: int,
@@ -518,8 +534,10 @@ def turn_on_subtitles(client: JellyfinClient, target: dict, item_id: str, lang: 
     ``item_id`` (``wait_started`` after a play, ``wait_playing`` after a seek), then turn
     on its ``lang`` subtitles (``pick_subtitle``) with ``SetSubtitleStreamIndex``, unless
     a full ``lang`` stream is already on. ``set`` means confirmed: the client reported the
-    stream on afterwards (the command is sent once more when it didn't). Never raises;
-    ``note`` says why when it wasn't set."""
+    stream on afterwards (the command is sent up to ``SUBTITLE_SENDS`` times when it
+    didn't, within ``SUBTITLE_TOTAL`` seconds in all). Never raises; ``note`` says why when
+    it wasn't set."""
+    deadline = _monotonic() + SUBTITLE_TOTAL
     out: dict[str, Any] = {"set": False, "index": None, "language": lang, "title": None,
                            "match": None, "note": None}
     if SUBTITLE_COMMAND not in supported_commands(target):
@@ -559,21 +577,26 @@ def turn_on_subtitles(client: JellyfinClient, target: dict, item_id: str, lang: 
         out["note"] = f"{lang} subtitles were already on (stream {current}); left as they were."
         return out
     describe(stream, how)
-    reported = None
-    for _ in range(2):  # the command, and once more when the client didn't take it
+    reported, sent = None, 0
+    # The command, and again when the client didn't take it, while there is time to see it.
+    while sent < SUBTITLE_SENDS and (
+            left := deadline - _monotonic()) >= (SUBTITLE_POLL if sent else 0):
         try:
             client.command(sid, SUBTITLE_COMMAND, {"Index": str(stream["Index"])})
         except JellyfinError as exc:
             out["note"] = f"Jellyfin refused {SUBTITLE_COMMAND}: {exc}"
             return out
-        ok, reported = wait_subtitle(client, sid, stream["Index"])
+        sent += 1
+        ok, reported = wait_subtitle(client, sid, stream["Index"],
+                                     min(SUBTITLE_CONFIRM, left))
         if ok:
             out["set"] = True
             break
     if not out["set"]:
         shown = "none" if reported in (None, -1) else f"stream {reported}"
-        out["note"] = (f"Sent {SUBTITLE_COMMAND} twice, but the client still reports "
-                       f"{shown} on, not stream {stream['Index']}.")
+        out["note"] = (f"Sent {SUBTITLE_COMMAND} {sent} time{'' if sent == 1 else 's'}, but "
+                       f"the client still reports {shown} on, not stream "
+                       f"{stream['Index']}.")
     elif how == "language" and track is not None:
         out["note"] = (f"The line's track (s:{track}) isn't a {lang} stream Jellyfin "
                        "lists; turned on the best one in that language.")

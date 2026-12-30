@@ -53,6 +53,12 @@ Every commit on `dev` that changes behaviour adds a line under **Unreleased**;
 
 ### Fixed
 
+- **Subtitles turned on by a play no longer flicker off first on a TV.** The server sent the
+  command as soon as the position moved, a moment before Jellyfin for Android TV's player has
+  the file's subtitle tracks, and the app then turned subtitles off until the command was sent
+  again. It now waits until the file has played for 2 s. A file that loads slowly gets the
+  command up to three times instead of two, within the same 23 s (`jellyfin.play
+  --subtitles`).
 - **A line sent to a TV app that was just closed no longer counts as delivered.** The poll of
   an app whose connection had closed could still collect it, and the sender was told
   `delivered: true`. Such a poll now ends at once; the line waits up to 10 s for the app to

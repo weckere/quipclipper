@@ -1211,23 +1211,24 @@ starts.
 **Subtitles on play (M27).** Add `"subtitles": "eng"` (a language code; `en` matches
 Jellyfin's `eng` by prefix, as subtitle languages match elsewhere) to turn that language's
 subtitles on once the file plays, and `"track": 3` to name the embedded subtitle track
-(`s:N`: a search hit's [`track`](#where-a-line-came-from)) the line was found in. Without `subtitles` nothing
-changes. With it, the server first waits, up to 15 s (asking every 0.5 s), until the
-client is really playing the file. After a play, the file must be its now-playing item,
-not paused, with a position that has moved between two looks. A client lists the file at
-once, before its player has the file's tracks, and a subtitle command then fails. After a
-seek it only has to list the file. If a full stream in that language (not forced-only) is
-already on (`PlayState.SubtitleStreamIndex`), nothing is sent. Otherwise the server sends
-Jellyfin's `SetSubtitleStreamIndex` general command (`POST /Sessions/{id}/Command`) with
-the stream's Jellyfin `Index` in the media source that is playing. It then waits up to
-4 s for the client to report that stream on, and sends the command once more if it
-doesn't. The stream is, in order: the `track`'s (the N-th embedded
-subtitle stream) when it is in that language or untagged; else, with no `track`, the
-subtitle file next to the media in that language (`find_sidecar`, matched to Jellyfin's
-external stream by file name); else the language's best stream by the ranking search
-uses to pick a file's track (`best_track`: text above image, full dialogue above SDH
-above commentary, ties to the first), never a forced-only one, so play turns on the
-subtitles search read. The reply then carries:
+(`s:N`: a search hit's [`track`](#where-a-line-came-from)) the line was found in. Without
+`subtitles` nothing changes. With it, the server first waits, up to 15 s (asking every 0.5
+s), until the client is really playing the file. After a play, the file must be its
+now-playing item, not paused, with a position that has moved between two looks, and it must
+have gone on playing for 2 s since. A client lists the file at once, and reports a moving
+position a little before its player has the file's tracks; a subtitle command then fails,
+and Jellyfin for Android TV turns subtitles off over it. After a seek it only has to list
+the file. If a full stream in that language (not forced-only) is already on
+(`PlayState.SubtitleStreamIndex`), nothing is sent. Otherwise the server sends Jellyfin's
+`SetSubtitleStreamIndex` general command (`POST /Sessions/{id}/Command`) with the stream's
+Jellyfin `Index` in the media source that is playing. It then waits up to 4 s for the client
+to report that stream on, and sends the command again if it doesn't, three times at most.
+The stream is, in order: the `track`'s (the N-th embedded subtitle stream) when it is in
+that language or untagged; else, with no `track`, the subtitle file next to the media in
+that language (`find_sidecar`, matched to Jellyfin's external stream by file name); else the
+language's best stream by the ranking search uses to pick a file's track (`best_track`: text
+above image, full dialogue above SDH above commentary, ties to the first), never a
+forced-only one, so play turns on the subtitles search read. The reply then carries:
 
 ```json
 "subtitles": {"set": true, "index": 5, "language": "eng", "title": "English - SRT",
@@ -1244,10 +1245,11 @@ was chosen). Subtitles never fail the play. When they can't be set, `set` is fal
 - it didn't start playing within 15 s;
 - the file has no such stream;
 - Jellyfin refused the command;
-- the client still didn't report the stream on after two commands. Then `index` and
+- the client still didn't report the stream on after the last command. Then `index` and
   `match` name the stream that was sent.
 
-The longest a play with subtitles takes is about 23 s. `note` is also set, with `set`
+The longest a play with subtitles takes is about 23 s: a client that starts late gets fewer
+commands. `note` is also set, with `set`
 true, when the `track` named wasn't in that language and the language's best one was
 used. A `subtitles` that isn't 2-8 letters or
 hyphens is a 422.
