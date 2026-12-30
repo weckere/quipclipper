@@ -624,7 +624,7 @@ asks; CLI `media.link`.
 | Method | Path | Purpose |
 |---|---|---|
 | POST | `/api/clip` | Start a clip job (JSON body, see below). Returns `{job_id, status}`. |
-| GET | `/api/jobs` | Recent jobs. |
+| GET | `/api/jobs?active=` | `{jobs}`: every queued or running job, newest first, however many and however old, then the 20 that ended last. `active=true`: only the queued and running ones, so `{"jobs": []}` means nothing is in progress (a restart would end anything listed; [transcriptions](#after-a-restart) start again). |
 | GET | `/api/jobs/{id}` | One job's status/result: `files` it wrote (`{name, size, clip}`, where `clip` is the file's path in the clips library, as `/api/clips/download/{clip}` takes it) and, for some jobs, a `result` object (the link of a Send to LeadStinger job). |
 | DELETE | `/api/jobs/{id}` | Cancel a queued job / prune a finished one → `{cancelled}`; a running job that can stop (folder subtitle backfill, a LeadStinger set, the clips backfill) → `{cancelling}`; any other running job (a clip cut) → 409, and it finishes. |
 | GET | `/api/jobs/{id}/download/{filename}` | Download a finished clip by name. |

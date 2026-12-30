@@ -19,7 +19,7 @@ from concurrent.futures import Future, ThreadPoolExecutor
 from dataclasses import dataclass, field
 from enum import Enum
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any, Callable, Iterable
 
 
 class Status(str, Enum):
@@ -124,6 +124,25 @@ class Job:
         return d
 
 
+def listing(jobs: Iterable[Job], limit: int = 20, *, active_only: bool = False) -> list[Job]:
+    """The jobs to show: every queued or running one however old (newest first), then,
+    unless ``active_only``, the ``limit`` that ended last. The limit never hides work in
+    progress, and a long job that has just ended isn't pushed off by shorter, newer ones."""
+    active, ended = [], []
+    for job in jobs:
+        # One read of one field decides, so a job that ends meanwhile lands in one list.
+        end = job.finished
+        if end is None:
+            active.append(job)
+        else:
+            ended.append((end, job))
+    active.sort(key=lambda j: j.created, reverse=True)
+    if active_only:
+        return active
+    ended.sort(key=lambda e: e[0], reverse=True)
+    return active + [job for _, job in ended[:limit]]
+
+
 class JobRegistry:
     """Thread-safe job queue backed by a bounded thread pool."""
 
@@ -196,10 +215,10 @@ class JobRegistry:
             return True
         return False  # the worker grabbed it between our checks: treat it as running
 
-    def list_recent(self, limit: int = 20) -> list[Job]:
+    def all(self) -> list[Job]:
+        """Every job it holds, in the order they were submitted."""
         with self._lock:
-            jobs = sorted(self._jobs.values(), key=lambda j: j.created, reverse=True)
-        return jobs[:limit]
+            return list(self._jobs.values())
 
     def shutdown(self, *, cancel: bool = False) -> None:
         """Stop taking jobs. With ``cancel``, queued jobs are dropped and running ones are

@@ -56,6 +56,12 @@ Every commit on `dev` that changes behaviour adds a line under **Unreleased**;
   running**, instead of hanging until the service manager killed it. The build stops after
   the file it is on and resumes at the next start, running folder searches answer 503, and
   other open requests get 10 seconds.
+- **A job still queued or running is always in the Jobs list.** `GET /api/jobs` (`job.list`)
+  gave the 20 newest jobs, so a long transcription dropped out of the list, and out of the
+  count beside it, once 20 newer jobs had started. It now lists every queued and running job
+  first, then the 20 that ended last. `?active=true` (`job.list --active`) lists only the
+  queued and running ones: an empty list means the server can be restarted without ending
+  anyone's job.
 - A line clicked while a converted file (AC3 or DTS audio, video being re-encoded) is still
   attaching to the player no longer waits, paused, under a "Transcoding the audio" note for
   up to a second, and it wins over the time of the link that opened the file. The code that

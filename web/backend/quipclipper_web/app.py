@@ -103,6 +103,7 @@ from quipclipper_web import stt_requests as stt_requests_mod
 from quipclipper_web.bookmarks import BookmarkStore
 from quipclipper_web.config import Settings
 from quipclipper_web.jobs import JobRegistry
+from quipclipper_web.jobs import listing as job_listing
 from quipclipper_web.sub_cache import SubtitleCache
 
 def _is_media_file(p: Path, transcribed=None) -> bool:
@@ -820,7 +821,7 @@ def create_app(settings: Settings | None = None,
 
     def _lib_busy() -> bool:
         """A library run or a re-index job is reading the media."""
-        return any(j.status.value == "running" for j in lib_jobs.list_recent())
+        return any(j.status.value == "running" for j in lib_jobs.all())
 
     index_check = index_changes_mod.HourlyCheck(index_changes, _changes_scan,
                                                 settings.index_check_interval,
@@ -5251,11 +5252,12 @@ def create_app(settings: Settings | None = None,
         return d
 
     @app.get("/api/jobs")
-    def list_jobs() -> dict:
-        merged = [*jobs.list_recent(), *dl_jobs.list_recent(), *yt_jobs.list_recent(),
-                  *stt_jobs.list_recent(), *lib_jobs.list_recent()]
-        merged.sort(key=lambda j: j.created, reverse=True)
-        return {"jobs": [_job_dict(j) for j in merged[:20]]}
+    def list_jobs(active: bool = False) -> dict:
+        """Every queued or running job, then the 20 that ended last. ``active``: only the
+        queued and running ones, for a script that must not restart a busy server."""
+        merged = [j for registry in (jobs, dl_jobs, yt_jobs, stt_jobs, lib_jobs)
+                  for j in registry.all()]
+        return {"jobs": [_job_dict(j) for j in job_listing(merged, active_only=active)]}
 
     def _not_theirs(request: Request, job) -> bool:
         """A scoped app's token (M22) sees only the jobs it started (POST /api/transcribe)."""

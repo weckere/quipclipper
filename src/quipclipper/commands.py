@@ -639,7 +639,10 @@ COMMANDS: tuple[Command, ...] = (
             ui="—"),
 
     # --- jobs ------------------------------------------------------------------------------
-    Command("job.list", "List recent jobs (clips, downloads, YouTube).", "GET", "/api/jobs",
+    Command("job.list", "List jobs of every kind: all queued and running ones, then the 20 "
+            "that ended last.", "GET", "/api/jobs",
+            params=(Param("active", "bool", "Only the queued and running ones (none listed: "
+                          "the server is idle).", default=False),),
             shortcut="jobs", ui="Jobs popover"),
     Command("job.get", "Show one job.", "GET", "/api/jobs/{job_id}",
             params=(Param("job_id", "str", "Job id.", where=PATH, main=True,

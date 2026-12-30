@@ -918,6 +918,67 @@ def test_jobs_list(tmp_path: Path) -> None:
     assert "jobs" in resp.json()
 
 
+def _job(n: int, status: str, finished: float | None = None):
+    from quipclipper_web.jobs import Job, Status
+
+    return Job(id=f"{status}{n}", status=Status(status), created=float(n), finished=finished)
+
+
+def test_job_listing_never_drops_active_jobs() -> None:
+    """The limit is for ended jobs only: active ones come first, however old or many."""
+    from quipclipper_web.jobs import listing
+
+    ended = [_job(n, "done", finished=1000.0 + n) for n in range(100, 130)]
+    active = [_job(1, "running"), *(_job(n, "queued") for n in range(2, 32))]
+    got = [j.id for j in listing([*active, *ended])]
+    assert got[:31] == [f"queued{n}" for n in range(31, 1, -1)] + ["running1"]
+    assert got[31:] == [f"done{n}" for n in range(129, 109, -1)]
+    assert [j.id for j in listing([*ended, *active], active_only=True)] == got[:31]
+
+    # A long job that has only just ended is news, though 30 newer ones ended before it.
+    long_one = _job(0, "failed", finished=5000.0)
+    assert listing([long_one, *ended])[0] is long_one
+
+
+def test_jobs_list_keeps_an_old_running_job(tmp_path: Path, monkeypatch) -> None:
+    """GET /api/jobs shows a running job that 25 newer, finished ones followed;
+    ``?active=true`` shows only the ones in progress."""
+    import threading
+
+    from quipclipper_web import app as app_mod
+
+    registries = []
+
+    class Registry(app_mod.JobRegistry):
+        def __init__(self, *args, **kwargs):
+            super().__init__(*args, **kwargs)
+            registries.append(self)
+
+    monkeypatch.setattr(app_mod, "JobRegistry", Registry)
+    client = _client(tmp_path)
+    assert client.get("/api/jobs", params={"active": "true"}).json() == {"jobs": []}
+    slow, quick = registries[1], registries[0]
+    gate, started = threading.Event(), threading.Event()
+    try:
+        old = slow.submit(lambda _job: (started.set(), gate.wait(), [])[2], label="long")
+        waiting = slow.submit(lambda _job: [], label="behind it")  # one worker: it queues
+        for n in range(25):
+            job = quick.submit(lambda _job: [], label=f"quick {n}")
+            quick._futures[job.id].result()
+        assert started.wait(30)
+
+        listed = client.get("/api/jobs").json()["jobs"]
+        assert [(j["id"], j["status"]) for j in listed[:2]] == [
+            (waiting.id, "queued"), (old.id, "running")]
+        assert len(listed) == 22 and {j["status"] for j in listed[2:]} == {"done"}
+        active = client.get("/api/jobs", params={"active": "true"}).json()["jobs"]
+        assert active == listed[:2]
+    finally:
+        gate.set()
+    slow._futures[waiting.id].result()
+    assert client.get("/api/jobs", params={"active": "true"}).json() == {"jobs": []}
+
+
 def test_jobs_prune_old_finished() -> None:
     """Finished jobs past MAX_FINISHED_AGE are dropped on submit — R16."""
     import time as time_mod

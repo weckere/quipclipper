@@ -158,8 +158,8 @@ typing what you remember, select it on the script, and cut it. The screenshots i
   the chip's menu also has **Now playing**. `/` jumps to the box from anywhere.
 - **Library**, **Bookmarks**, **Clips** and **Sets** switch pages ([Sets](#sets-the-set-editor):
   the soundboard sets kept here for LeadStinger).
-- **Jobs** counts the clips, downloads and subtitle fetches that are running, and opens a
-  list of recent jobs: cancel or dismiss one, download a finished clip, or clear the
+- **Jobs** counts the jobs that are waiting or running (clips, downloads, subtitle fetches,
+  transcriptions), and opens a list of them and of the 20 that ended last: cancel or dismiss one, download a finished clip, or clear the
   finished ones.
 - **The sliders button** opens [Settings](#settings).
 

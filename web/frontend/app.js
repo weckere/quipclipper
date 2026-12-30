@@ -7087,8 +7087,9 @@ trapTab($("play-on-pop"));
 
 // --- Jobs: the pill counts running jobs, the popover lists them -------------
 //
-// GET /api/jobs (job.list) returns the 20 most recent jobs of every kind: clips,
-// downloads, YouTube adds and subtitle backfills. Each row can be cancelled or
+// GET /api/jobs (job.list) returns the jobs of every kind (clips, downloads, YouTube
+// adds, transcriptions, library runs): all queued and running ones, newest first, then the
+// 20 that ended last. Each row can be cancelled or
 // dismissed (DELETE /api/jobs/{id}, job.cancel) and a finished clip downloaded.
 
 let jobsOpen = false;

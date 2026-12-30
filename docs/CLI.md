@@ -247,7 +247,7 @@ by default land where they always did.
 
 | Command | What it does | Arguments | API | Web UI |
 |---|---|---|---|---|
-| `job.list` (`jobs`) | List recent jobs (clips, downloads, YouTube). |  | `GET /api/jobs` | Jobs popover |
+| `job.list` (`jobs`) | List jobs of every kind: all queued and running ones, then the 20 that ended last. | `--active` | `GET /api/jobs` | Jobs popover |
 | `job.get` | Show one job. | `JOB_ID` | `GET /api/jobs/{job_id}` | Job progress polling |
 | `job.wait` | Wait for a job to finish. | `JOB_ID` `--out-dir` | (client) | Job progress polling |
 | `job.cancel` ⚠ | Cancel a queued or running job, or forget a finished one. | `JOB_ID` | `DELETE /api/jobs/{job_id}` | Cancel / Dismiss in the Jobs popover; ✕ Cancel (folder subtitle fetch) |
