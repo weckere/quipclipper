@@ -15,6 +15,7 @@ from typer.testing import CliRunner
 
 import quipclipper.cli as cli
 from quipclipper import updates as upd
+from test_idle_subprocess import PATIENCE
 
 runner = CliRunner()
 SHA = "2da1479c0ffee0123456789abcdef0123456789a"
@@ -442,7 +443,7 @@ def test_the_thread_stops(tmp_path):
     c = _checker(tmp_path, default_daily=False)
     c.start()
     c.stop()
-    c._thread.join(timeout=5)
+    c._thread.join(PATIENCE)
     assert not c._thread.is_alive()
 
 

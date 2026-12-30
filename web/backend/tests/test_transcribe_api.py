@@ -15,6 +15,8 @@ from fastapi.testclient import TestClient
 
 from quipclipper_web.app import create_app
 from quipclipper_web.config import Settings
+from waits import PATIENCE
+from waits import wait_job as _wait  # noqa: F401
 
 needs_ffmpeg = pytest.mark.skipif(shutil.which("ffmpeg") is None, reason="needs ffmpeg")
 
@@ -30,8 +32,6 @@ FAKE_WHISPER = textwrap.dedent('''\
             {{"offsets": {{"from": 4000, "to": 5000}}, "text": " [Music]"}}]
     json.dump({{"transcription": segs}}, open(a[a.index("-of") + 1] + ".json", "w"))
 ''')
-
-PATIENCE = 600  # seconds before a wait gives up on a hang; no test's outcome depends on it
 
 SRT = "1\n00:00:00,500 --> 00:00:01,500\nWhy won't she be mine?\n"
 
@@ -67,17 +67,6 @@ def _tone(path: Path, seconds: float = 12.0) -> Path:
                     f"sine=frequency=440:duration={seconds}", "-ar", "48000", "-y", str(path)],
                    check=True)
     return path
-
-
-def _wait(c: TestClient, job_id: str, *, until=("done", "failed", "cancelled")) -> dict:
-    """The job once its status is one of ``until``, however long the machine takes."""
-    deadline = time.monotonic() + PATIENCE
-    while True:
-        job = c.get(f"/api/jobs/{job_id}").json()
-        if job["status"] in until:
-            return job
-        assert time.monotonic() < deadline, f"job {job_id} still {job['status']}"
-        time.sleep(0.05)
 
 
 @pytest.fixture

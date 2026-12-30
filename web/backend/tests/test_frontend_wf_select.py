@@ -14,6 +14,7 @@ import subprocess
 from pathlib import Path
 
 import pytest
+from waits import PATIENCE
 
 FRONTEND = Path(__file__).resolve().parents[2] / "frontend"
 pytestmark = pytest.mark.skipif(not (FRONTEND / "app.js").exists(),
@@ -165,6 +166,6 @@ console.log(JSON.stringify(out));
 def test_the_pads_in_node(tmp_path):
     script = tmp_path / "pads.js"
     script.write_text(PADS_HARNESS)
-    run = subprocess.run([NODE, str(script), str(FRONTEND / "app.js")], capture_output=True, text=True, timeout=30)
+    run = subprocess.run([NODE, str(script), str(FRONTEND / "app.js")], capture_output=True, text=True, timeout=PATIENCE)
     assert run.returncode == 0, run.stderr
     assert json.loads(run.stdout) == ["0.5/0.7", "80/0.7", "0.5/0.7"]

@@ -15,6 +15,7 @@ import subprocess
 from pathlib import Path
 
 import pytest
+from waits import PATIENCE
 
 FRONTEND = Path(__file__).resolve().parents[2] / "frontend"
 pytestmark = pytest.mark.skipif(not (FRONTEND / "app.js").exists(),
@@ -147,7 +148,7 @@ console.log(JSON.stringify(out));
 def test_label_clicks_in_node(tmp_path):
     script = tmp_path / "labels.js"
     script.write_text(HARNESS)
-    run = subprocess.run([NODE, str(script), str(FRONTEND / "app.js")], capture_output=True, text=True, timeout=30)
+    run = subprocess.run([NODE, str(script), str(FRONTEND / "app.js")], capture_output=True, text=True, timeout=PATIENCE)
     assert run.returncode == 0, run.stderr
     out = json.loads(run.stdout)
     # On a label, the line under it (the later of two overlapping lines); in the wave, none.

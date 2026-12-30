@@ -800,6 +800,14 @@ an idle process to get anything done. Waits are on the thing itself; their time 
 minutes long and only ends a hang. A fake that must still be running when the test looks is
 held until the test lets it go, not slowed by a number of seconds.
 
+The web suite's waits are in `web/backend/tests/waits.py`: `wait_job` (a job's status),
+`wait_until` (anything else that can be looked at) and `PATIENCE`, the one limit, also for an
+event, a thread or a child process. The `hold` fixture makes the events a fake blocks on; they
+have no limit of their own, since one that lets go by itself after 5 s decides the result on a
+slow machine, and the end of the test sets them all, so a failed test leaves nothing blocked.
+A CLI command that follows a job looks again after 10 ms in tests, not after a second. A test
+that patches what a job calls waits for the job inside the patch.
+
 *Alternative considered:* a switch in the launcher (an environment variable) that turns the
 lowering off. Rejected: on a server, one stray variable would let whisper take the CPU that
 playback needs.

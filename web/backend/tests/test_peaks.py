@@ -5,7 +5,6 @@ from __future__ import annotations
 import base64
 import shutil
 import subprocess
-import time
 import zipfile
 from array import array
 from pathlib import Path
@@ -18,6 +17,7 @@ from quipclipper.clip import ClipRange, cut_clip
 from quipclipper_web import epub_items, peaks
 from quipclipper_web.app import create_app
 from quipclipper_web.config import Settings
+from waits import wait_until
 
 pytestmark = pytest.mark.skipif(shutil.which("ffmpeg") is None, reason="needs ffmpeg")
 
@@ -108,12 +108,16 @@ def test_peaks_long_file_builds_the_overview_then_serves_it(client, media):
     path = str(media / "long.wav")
     r = client.get("/api/items/peaks", params={"path": path, "bins": 500})
     assert r.status_code in (200, 202)
-    deadline = time.monotonic() + 30
-    while r.status_code == 202 and time.monotonic() < deadline:
+
+    def built():
+        nonlocal r
+        if r.status_code != 202:
+            return True
         assert r.json()["kind"] == "pending"
         assert r.json()["overview"]["state"] in ("queued", "building", "ready")
-        time.sleep(0.2)
         r = client.get("/api/items/peaks", params={"path": path, "bins": 500})
+
+    wait_until(built, "the overview")
     assert r.status_code == 200, r.text
     body = r.json()
     assert body["source"] == "overview" and body["overview"]["state"] == "ready"
@@ -129,11 +133,8 @@ def test_peaks_long_file_builds_the_overview_then_serves_it(client, media):
 
 def test_peaks_cache_file_lands_in_the_state_dir(client, media, tmp_path):
     path = str(media / "long.wav")
-    deadline = time.monotonic() + 30
-    while time.monotonic() < deadline:
-        if client.get("/api/items/peaks", params={"path": path}).status_code == 200:
-            break
-        time.sleep(0.2)
+    wait_until(lambda: client.get("/api/items/peaks", params={"path": path}).status_code == 200,
+               "the overview")
     files = list((tmp_path / "state" / "peaks").glob("*.qcpk"))
     assert len(files) == 1
     assert 0 < files[0].stat().st_size < 30_000  # 130 s at 20 ms buckets, 4 bytes each
@@ -291,14 +292,16 @@ def test_epub_stored_member_reads_in_place(tmp_path, media):
 # --- overview builds: review fixes (M18 review) ---------------------------------------
 
 
-def _wait_state(store, key, want, timeout=15.0):
-    deadline = time.monotonic() + timeout
-    while time.monotonic() < deadline:
+def _wait_state(store, key, want):
+    st = {}
+
+    def there():
+        nonlocal st
         st = store.status(key)
-        if st["state"] in want:
-            return st
-        time.sleep(0.05)
-    return store.status(key)
+        return st["state"] in want
+
+    wait_until(there, lambda: f"one of {want}: {st}")
+    return st
 
 
 def _fake_src(tmp_path, name="a.wav", duration=None):
@@ -321,11 +324,11 @@ def test_overview_build_survives_a_flood_on_stderr(tmp_path, monkeypatch):
 
 def test_overview_build_that_stalls_is_killed(tmp_path, monkeypatch):
     monkeypatch.setattr(peaks, "OVERVIEW_STALL", 0.2)
-    monkeypatch.setattr(peaks.waveform, "decode_args", lambda *a, **k: ["sleep", "30"])
+    monkeypatch.setattr(peaks.waveform, "decode_args", lambda *a, **k: ["sleep", "3600"])
     store = peaks.PeakStore(tmp_path / "state")
     src = _fake_src(tmp_path)
     store.ensure(src)
-    st = _wait_state(store, src.key, {"ready", "error"}, timeout=10)
+    st = _wait_state(store, src.key, {"ready", "error"})
     assert st["state"] == "error" and "no audio" in st["error"]
     store.shutdown()
 
@@ -351,9 +354,10 @@ def test_overview_queue_serves_the_newest_and_drops_the_oldest(tmp_path, monkeyp
                                      "head -c 3200 /dev/zero"])
     store = peaks.PeakStore(tmp_path / "state")
     srcs = [_fake_src(tmp_path, f"{i}.wav") for i in range(6)]
-    for s in srcs:
+    store.ensure(srcs[0])
+    _wait_state(store, srcs[0].key, {"building"})  # held by the gate from here on
+    for s in srcs[1:]:
         store.ensure(s)
-        time.sleep(0.05)
     # 0 runs; 1 and 2 were dropped (only MAX_QUEUED wait); 5 is next.
     assert store.status(srcs[0].key)["state"] == "building"
     assert store.status(srcs[1].key)["state"] == "none"
@@ -456,10 +460,10 @@ def test_each_channel_has_its_own_overview_key(tmp_path):
     assert whole.key == hashlib.sha1(b"b|a:0").hexdigest()[:24]
 
 
-def _peak_threads() -> int:
+def _peak_threads() -> set:
     import threading
 
-    return sum(1 for t in threading.enumerate() if t.name == "qc-peaks")
+    return {t for t in threading.enumerate() if t.name == "qc-peaks"}
 
 
 def test_the_overview_worker_starts_with_the_first_build_not_with_the_app(tmp_path):
@@ -472,7 +476,7 @@ def test_the_overview_worker_starts_with_the_first_build_not_with_the_app(tmp_pa
             "QC_MEDIA_ROOTS": str(tmp_path), "QC_CLIPS_DIR": str(tmp_path / f"c{i}"),
             "QC_STATE_DIR": str(tmp_path / f"s{i}"),
         }))
-    assert _peak_threads() == before
+    assert _peak_threads() <= before  # an earlier test's may end meanwhile
     store = peaks.PeakStore(tmp_path / "state")
     assert store._worker is None
     store.shutdown()

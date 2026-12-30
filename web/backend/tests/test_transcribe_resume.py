@@ -15,9 +15,11 @@ import test_transcribe_api as api
 from quipclipper import transcribe as stt
 from quipclipper.models import Cue
 from quipclipper_web import stt_requests
+from waits import PATIENCE, wait_until
+from waits import wait_job as _wait
 
 env = api.env
-_client, _wait, PATIENCE = api._client, api._wait, api.PATIENCE
+_client = api._client
 
 
 @contextlib.contextmanager
@@ -130,14 +132,8 @@ def _jobs(c) -> list[dict]:
 
 def _settled(env, n: int) -> list[dict]:
     """The record once it holds ``n`` requests (the worker settles it after the status)."""
-    pause = threading.Event()
-    for _ in range(100 * PATIENCE):
-        if len(_on_record(env)) == n:
-            break
-        pause.wait(0.01)
-    got = _on_record(env)
-    assert len(got) == n, got
-    return got
+    wait_until(lambda: len(_on_record(env)) == n, lambda: f"{n} on record: {_on_record(env)}")
+    return _on_record(env)
 
 
 def test_a_request_is_on_record_until_its_job_is_done(env, ears, talk):

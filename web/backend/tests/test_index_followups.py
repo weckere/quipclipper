@@ -8,7 +8,6 @@ from __future__ import annotations
 
 import os
 import threading
-import time
 from pathlib import Path
 
 import pytest
@@ -21,6 +20,8 @@ from quipclipper_web import sub_cache as sub_cache_mod
 from quipclipper_web.app import create_app
 from quipclipper_web.config import Settings
 from quipclipper_web.sub_cache import SubtitleCache
+from waits import PATIENCE, wait_until
+from waits import wait_job as _wait
 
 SRT = "1\n00:00:01,000 --> 00:00:03,000\nMake it so.\n"
 
@@ -51,16 +52,6 @@ def _client(tmp_path, media) -> TestClient:
     return c
 
 
-def _wait(c: TestClient, job_id: str, timeout: float = 10) -> dict:
-    end = time.monotonic() + timeout
-    while time.monotonic() < end:
-        job = c.get(f"/api/jobs/{job_id}").json()
-        if job["status"] not in ("queued", "running"):
-            return job
-        time.sleep(0.02)
-    raise AssertionError(f"job still running: {job}")
-
-
 def _changed_a(tmp_path, lib) -> Path:
     """a.mkv indexed, then its subtitles changed, and the change list says so."""
     a = lib / "show" / "a.mkv"
@@ -72,26 +63,21 @@ def _changed_a(tmp_path, lib) -> Path:
 
 # --- JB-8: the walk answers cancel and shows progress ---------------------------------
 
-def test_a_cancel_during_the_folder_walk_stops_the_run(tmp_path, lib, monkeypatch):
-    real = web._walk_dirs
+def test_a_cancel_during_the_folder_walk_stops_the_run(tmp_path, lib, monkeypatch, hold):
+    real, test_over = web._walk_dirs, hold()
 
-    def slow_walk(top):  # a cold pool: every listing takes a while
+    def endless_walk(top):  # only the cancel ends it
         yield from real(top)
-        for _ in range(1000):
-            time.sleep(0.01)
+        while not test_over.wait(0.001):
             yield top, []
 
-    monkeypatch.setattr(web, "_walk_dirs", slow_walk)
+    monkeypatch.setattr(web, "_walk_dirs", endless_walk)
     c = _client(tmp_path, lib)
     jid = c.post("/api/search/library/index").json()["job_id"]
-    end = time.monotonic() + 5
-    while "folders" not in (c.get(f"/api/jobs/{jid}").json().get("progress") or ""):
-        assert time.monotonic() < end, "no progress during the walk"
-        time.sleep(0.02)
+    wait_until(lambda: "folders" in (c.get(f"/api/jobs/{jid}").json().get("progress") or ""),
+               "progress during the walk")
     assert c.delete(f"/api/jobs/{jid}").json() == {"cancelling": jid}
-    started = time.monotonic()
-    job = _wait(c, jid, timeout=5)
-    assert time.monotonic() - started < 3  # not after the whole walk (10 s)
+    job = _wait(c, jid)  # during the walk: it has no end of its own
     assert job["status"] == "cancelled"
     assert job["result"]["status"] == "cancelled"
     assert job["result"]["summary"].startswith("Stopped while looking for files")
@@ -155,20 +141,20 @@ def test_mark_no_subs_sweeps_the_old_entries(tmp_path, lib):
     assert [p.suffix for _, p in cache._entries_of(a)] == [".nosubs"]
 
 
-def test_a_cancelled_reindex_job_says_it_stopped(tmp_path, lib, monkeypatch):
+def test_a_cancelled_reindex_job_says_it_stopped(tmp_path, lib, monkeypatch, hold):
     c = _client(tmp_path, lib)
-    gate, started = threading.Event(), threading.Event()
+    gate, started = hold(), threading.Event()
     real = SubtitleCache.resolve
 
     def slow(self, video, track=None, fresh=False):
         started.set()
-        gate.wait(5)
+        gate.wait()
         raise web.Cancelled
 
     monkeypatch.setattr(SubtitleCache, "resolve", slow)
     jid = c.post("/api/index/file", json={"path": [str(lib / "show" / "a.mkv")],
                                           "force": True}).json()["job_id"]
-    assert started.wait(5)
+    assert started.wait(PATIENCE)
     c.delete(f"/api/jobs/{jid}")
     gate.set()
     job = _wait(c, jid)
@@ -196,10 +182,7 @@ def test_reindexing_the_changes_queues_them_without_reading_the_disks(tmp_path, 
     assert rows == {str(a): "queued", str(lib / "show" / "gone.mkv"): "queued",
                     outside: "outside_roots", sneaky: "outside_roots"}
     assert r.json()["queued"] == 2
-    end = time.monotonic() + 10
-    while c.get("/api/index/file").json()["job_id"] is not None:
-        assert time.monotonic() < end
-        time.sleep(0.02)
+    wait_until(lambda: c.get("/api/index/file").json()["job_id"] is None, "the re-index job")
     recent = {x["path"]: x["status"] for x in c.get("/api/index/file").json()["recent"]}
     assert recent == {str(a): "indexed", str(lib / "show" / "gone.mkv"): "missing"}
     assert c.get("/api/index/changes").json()["changed"] == 0

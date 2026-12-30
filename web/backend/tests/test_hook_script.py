@@ -8,7 +8,6 @@ import shutil
 import socket
 import subprocess
 import threading
-import time
 from pathlib import Path
 
 import pytest
@@ -17,6 +16,7 @@ import uvicorn
 from quipclipper_web import sub_cache as sub_cache_mod
 from quipclipper_web.app import create_app
 from quipclipper_web.config import Settings
+from waits import PATIENCE, wait_until
 
 SCRIPT = Path(__file__).resolve().parents[3] / "contrib" / "hooks" / "quipclipper-reindex"
 SH = shutil.which("dash") or shutil.which("sh")
@@ -52,20 +52,17 @@ def server(tmp_path, monkeypatch):
     srv = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=port, log_level="error"))
     t = threading.Thread(target=srv.run, daemon=True)
     t.start()
-    end = time.monotonic() + 10
-    while not srv.started:
-        assert time.monotonic() < end
-        time.sleep(0.02)
+    wait_until(lambda: srv.started, "the server")
     token = tmp_path / "token"
     token.write_text(HOOK + "\n")
     yield f"http://127.0.0.1:{port}", token, media
     srv.should_exit = True
-    t.join(5)
+    t.join(PATIENCE)
 
 
 def _run(*args: str, env: dict | None = None) -> subprocess.CompletedProcess:
     return subprocess.run([SH, str(SCRIPT), *args], capture_output=True, text=True,
-                          timeout=60, env={"PATH": os.environ["PATH"], **(env or {})})
+                          timeout=PATIENCE, env={"PATH": os.environ["PATH"], **(env or {})})
 
 
 def test_bazarr_style_call(server):

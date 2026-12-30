@@ -3,9 +3,9 @@
 from __future__ import annotations
 
 import threading
-import time
 
 from quipclipper_web.jobs import Job, JobRegistry, Status
+from waits import PATIENCE, wait_until
 
 
 def test_shutdown_with_cancel_stops_the_running_job_and_drops_the_queue():
@@ -15,21 +15,16 @@ def test_shutdown_with_cancel_stops_the_running_job_and_drops_the_queue():
 
     def slow(job):
         started.set()
-        deadline = time.monotonic() + 10
-        while not job.cancel_requested and time.monotonic() < deadline:
-            time.sleep(0.01)
+        wait_until(lambda: job.cancel_requested, "the cancel")
         return []
 
     running = reg.submit(slow, cancellable=True)
     queued = reg.submit(lambda job: ran.append(job.id) or [], cancellable=True)
-    assert started.wait(5)
+    assert started.wait(PATIENCE)
     reg.shutdown(cancel=True)
-    deadline = time.monotonic() + 5
-    while running.finished is None:
-        assert time.monotonic() < deadline, "the running job never stopped"
-        time.sleep(0.01)
+    reg._futures[running.id].result(PATIENCE)
     assert running.status.value == "cancelled"
-    time.sleep(0.1)
+    reg._pool.shutdown(wait=True)  # the workers have ended: nothing can run any more
     assert ran == [] and queued.status.value == "queued"
 
 

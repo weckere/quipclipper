@@ -20,6 +20,7 @@ from quipclipper.client import build_request
 from quipclipper_web import clipmeta
 from quipclipper_web.app import create_app
 from quipclipper_web.config import Settings
+from waits import wait_job as _wait
 
 PROBE = {"codec": "flac", "channels": 6, "sample_rate": 48000, "video_codec": None,
          "duration": 7.5}
@@ -36,15 +37,6 @@ def _client(tmp_path: Path, **env):
     })))
     client.headers["X-Quipclipper"] = "1"
     return client, media, clips
-
-
-def _wait(client: TestClient, job_id: str) -> dict:
-    for _ in range(200):
-        job = client.get(f"/api/jobs/{job_id}").json()
-        if job["status"] in ("done", "failed", "cancelled"):
-            return job
-        time.sleep(0.05)
-    return job
 
 
 def _fake_cut(*_args, **kwargs):
@@ -604,6 +596,6 @@ def test_flac_cache_keeps_under_its_limit(tmp_path):
 
     with patch("quipclipper_web.clipmeta.subprocess.run", side_effect=fake_ffmpeg):
         first = cache.get(_clip(clips, "a.mka"), "a.mka")
-        time.sleep(0.01)
+        os.utime(first, (1000, 1000))  # the older of the two, whatever the clock's grain
         second = cache.get(_clip(clips, "b.mka"), "b.mka")
     assert second.is_file() and not first.exists()

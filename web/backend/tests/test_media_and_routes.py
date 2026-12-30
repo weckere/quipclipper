@@ -7,7 +7,6 @@ container smoke test rather than here.
 
 from __future__ import annotations
 
-import time
 from pathlib import Path
 from unittest.mock import patch
 
@@ -28,6 +27,8 @@ from quipclipper.subtitles import StreamInfo
 from quipclipper_web import epub_items as epub_items_mod
 from quipclipper_web.config import Settings
 from quipclipper_web.media import cues_to_vtt, probe_keyframe_before, stream_dict
+from waits import PATIENCE
+from waits import wait_job as _wait_done
 
 
 def test_probe_keyframe_before_falls_back_on_timeout() -> None:
@@ -331,18 +332,12 @@ def test_clip_enqueues_job(tmp_path: Path) -> None:
                 "backend": "ffmpeg",
             },
         )
+        job = _wait_done(client, resp.json()["job_id"])  # inside: it needs the fake cut
     assert resp.status_code == 200
     data = resp.json()
     assert "job_id" in data
     assert data["status"] in ("queued", "running", "done")
 
-    # Poll until done (mocked cut is instant).
-    job_id = data["job_id"]
-    for _ in range(20):
-        job = client.get(f"/api/jobs/{job_id}").json()
-        if job["status"] in ("done", "failed"):
-            break
-        time.sleep(0.1)
     assert job["status"] == "done"
     assert len(job["files"]) >= 1
 
@@ -371,11 +366,7 @@ def test_clip_audio_source_coerces_video_request_to_audio(tmp_path: Path) -> Non
         )
         assert resp.status_code == 200
         job_id = resp.json()["job_id"]
-        for _ in range(20):
-            job = client.get(f"/api/jobs/{job_id}").json()
-            if job["status"] in ("done", "failed"):
-                break
-            time.sleep(0.1)
+        job = _wait_done(client, job_id)
     assert job["status"] == "done", job
     mock_mkv.assert_called_once()      # routed through the lossless audio copy
     mock_ffmpeg.assert_not_called()    # never the video re-encode
@@ -407,13 +398,8 @@ def test_clip_mkvmerge_fallback_to_ffmpeg(tmp_path: Path) -> None:
                 "backend": "auto",
             },
         )
-    assert resp.status_code == 200
-    job_id = resp.json()["job_id"]
-    for _ in range(20):
-        job = client.get(f"/api/jobs/{job_id}").json()
-        if job["status"] in ("done", "failed"):
-            break
-        time.sleep(0.1)
+        assert resp.status_code == 200
+        job = _wait_done(client, resp.json()["job_id"])  # inside: it needs the fakes
     assert job["status"] == "done"
     mock_ffmpeg.assert_called_once()
 
@@ -461,15 +447,6 @@ def test_clip_requires_range_or_query(tmp_path: Path) -> None:
         json={"path": str(video), "kind": "audio"},
     )
     assert resp.status_code == 400
-
-
-def _wait_done(client: TestClient, job_id: str) -> dict:
-    for _ in range(40):
-        job = client.get(f"/api/jobs/{job_id}").json()
-        if job["status"] in ("done", "failed"):
-            return job
-        time.sleep(0.05)
-    return job
 
 
 def test_clip_audio_format_wav_is_fullmix_reencode(tmp_path: Path) -> None:
@@ -964,8 +941,8 @@ def test_jobs_list_keeps_an_old_running_job(tmp_path: Path, monkeypatch) -> None
         waiting = slow.submit(lambda _job: [], label="behind it")  # one worker: it queues
         for n in range(25):
             job = quick.submit(lambda _job: [], label=f"quick {n}")
-            quick._futures[job.id].result()
-        assert started.wait(30)
+            quick._futures[job.id].result(PATIENCE)
+        assert started.wait(PATIENCE)
 
         listed = client.get("/api/jobs").json()["jobs"]
         assert [(j["id"], j["status"]) for j in listed[:2]] == [
@@ -975,23 +952,18 @@ def test_jobs_list_keeps_an_old_running_job(tmp_path: Path, monkeypatch) -> None
         assert active == listed[:2]
     finally:
         gate.set()
-    slow._futures[waiting.id].result()
+    slow._futures[waiting.id].result(PATIENCE)
     assert client.get("/api/jobs", params={"active": "true"}).json() == {"jobs": []}
 
 
 def test_jobs_prune_old_finished() -> None:
     """Finished jobs past MAX_FINISHED_AGE are dropped on submit — R16."""
-    import time as time_mod
-
     from quipclipper_web.jobs import JobRegistry
 
     reg = JobRegistry(max_workers=1)
     old = reg.submit(lambda _job: [], label="old")
     # Wait for it to finish, then age it past the cutoff.
-    for _ in range(50):
-        if old.finished is not None:
-            break
-        time_mod.sleep(0.05)
+    reg._futures[old.id].result(PATIENCE)
     assert old.finished is not None
     old.finished -= JobRegistry.MAX_FINISHED_AGE + 1
 
@@ -1001,21 +973,17 @@ def test_jobs_prune_old_finished() -> None:
     reg.shutdown()
 
 
-def test_job_cancel_queued_and_prune_finished() -> None:
+def test_job_cancel_queued_and_prune_finished(hold) -> None:
     """R2: a queued job can be cancelled; a finished one can be pruned."""
     import threading
-    import time as time_mod
 
     from quipclipper_web.jobs import JobRegistry, Status
 
     reg = JobRegistry(max_workers=1)
     # Occupy the single worker so the next job stays queued.
-    gate = threading.Event()
-    busy = reg.submit(lambda _job: (gate.wait(5), [])[1], label="busy")
-    for _ in range(50):
-        if busy.status == Status.running:
-            break
-        time_mod.sleep(0.02)
+    gate, started = hold(), threading.Event()
+    busy = reg.submit(lambda _job: (started.set(), gate.wait(), [])[2], label="busy")
+    assert started.wait(PATIENCE)
 
     queued = reg.submit(lambda _job: [], label="queued")
     assert queued.status == Status.queued
@@ -1025,10 +993,7 @@ def test_job_cancel_queued_and_prune_finished() -> None:
     # A running job can't be cancelled from here.
     assert reg.cancel(busy.id) is False
     gate.set()
-    for _ in range(50):
-        if busy.finished is not None:
-            break
-        time_mod.sleep(0.02)
+    reg._futures[busy.id].result(PATIENCE)
     # Finished job is pruned by cancel.
     assert reg.cancel(busy.id) is True
     assert reg.get(busy.id) is None
@@ -1051,8 +1016,8 @@ def test_cancel_job_endpoint(tmp_path: Path) -> None:
             "path": str(video), "query": "be back", "kind": "video",
             "lossless": True, "backend": "ffmpeg",
         })
-    job_id = r.json()["job_id"]
-    _wait_done(client, job_id)
+        job_id = r.json()["job_id"]
+        _wait_done(client, job_id)
     assert client.delete(f"/api/jobs/{job_id}").status_code == 200
     assert client.get(f"/api/jobs/{job_id}").status_code == 404
 
@@ -1936,11 +1901,7 @@ def test_clip_from_segment_names_by_book(tmp_path: Path) -> None:
         })
         assert resp.status_code == 200
         job_id = resp.json()["job_id"]
-        for _ in range(20):
-            job = client.get(f"/api/jobs/{job_id}").json()
-            if job["status"] in ("done", "failed"):
-                break
-            time.sleep(0.1)
+        job = _wait_done(client, job_id)
     assert job["status"] == "done", job
     mock_ffmpeg.assert_not_called()  # forced audio -> lossless mkvmerge copy
     # Cut from a transient extracted temp (deleted after), named by book + chapter.
@@ -1989,7 +1950,7 @@ def test_index_marks_subtitle_less_files_and_status_counts_them(tmp_path: Path, 
     assert "silent.mkv" not in probes
 
 
-def test_a_running_job_that_cannot_stop_is_409_and_finishes_done(tmp_path: Path) -> None:
+def test_a_running_job_that_cannot_stop_is_409_and_finishes_done(tmp_path: Path, hold) -> None:
     """Cancelling a running clip cut used to answer "cancelling" and then mark the
     finished cut "cancelled", though its file was written (M18 review)."""
     import threading
@@ -1997,15 +1958,12 @@ def test_a_running_job_that_cannot_stop_is_409_and_finishes_done(tmp_path: Path)
     from quipclipper_web.jobs import JobRegistry, Status
 
     reg = JobRegistry(max_workers=1)
-    gate, started = threading.Event(), threading.Event()
-    job = reg.submit(lambda _j: (started.set(), gate.wait(5), [])[2], label="cut")
-    assert started.wait(5)
+    gate, started = hold(), threading.Event()
+    job = reg.submit(lambda _j: (started.set(), gate.wait(), [])[2], label="cut")
+    assert started.wait(PATIENCE)
     assert reg.cancel(job.id) is False and reg.request_cancel(job.id) is False
     gate.set()
-    for _ in range(100):
-        if job.finished is not None:
-            break
-        time.sleep(0.02)
+    reg._futures[job.id].result(PATIENCE)
     assert job.status == Status.done
 
     stoppable = reg.submit(lambda j: [] if j.cancel_requested else [], label="x",

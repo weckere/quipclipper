@@ -5,7 +5,6 @@ from __future__ import annotations
 import inspect
 import json
 import threading
-import time
 from pathlib import Path
 
 from fastapi.testclient import TestClient
@@ -17,6 +16,8 @@ from quipclipper_web import sub_cache as sub_cache_mod
 from quipclipper_web.app import create_app
 from quipclipper_web.config import Settings
 from quipclipper_web.sub_cache import SubtitleCache
+from waits import PATIENCE, wait_until
+from waits import wait_job as _wait
 
 SRT = "1\n00:00:01,000 --> 00:00:03,000\nMake it so.\n"
 
@@ -40,16 +41,6 @@ def _client(tmp_path: Path, media: Path, monkeypatch) -> TestClient:
         {"QC_MEDIA_ROOTS": str(media), "QC_STATE_DIR": str(tmp_path / "state")})))
     client.headers["X-Quipclipper"] = "1"
     return client
-
-
-def _wait(client: TestClient, job_id: str, timeout: float = 10) -> dict:
-    end = time.monotonic() + timeout
-    while time.monotonic() < end:
-        job = client.get(f"/api/jobs/{job_id}").json()
-        if job["status"] not in ("queued", "running"):
-            return job
-        time.sleep(0.05)
-    raise AssertionError(f"job still running: {job}")
 
 
 def test_indexes_the_whole_library_and_a_rerun_skips_what_is_done(tmp_path, monkeypatch):
@@ -104,14 +95,14 @@ def test_every_extraction_runs_at_idle_priority(tmp_path, monkeypatch):
     assert getattr(subtitles._idle, "on", False) is False
 
 
-def test_cancel_stops_it_and_a_rerun_resumes(tmp_path, monkeypatch):
+def test_cancel_stops_it_and_a_rerun_resumes(tmp_path, monkeypatch, hold):
     media = _library(tmp_path, subtitled=6, silent=0)
     c = _client(tmp_path, media, monkeypatch)
     real = SubtitleCache.resolve
-    gate = threading.Event()
+    gate = hold()
 
     def slow(self, video, track=None):
-        gate.wait(5)
+        gate.wait()
         return real(self, video, track)
 
     monkeypatch.setattr(SubtitleCache, "resolve", slow)
@@ -119,8 +110,8 @@ def test_cancel_stops_it_and_a_rerun_resumes(tmp_path, monkeypatch):
     # One at a time: asking again returns the running job.
     assert c.post("/api/search/library/index").json() == {
         "job_id": jid, "existing": True, "paths": [str(media)]}
-    while (c.get(f"/api/jobs/{jid}").json().get("result") or {}).get("status") != "indexing":
-        time.sleep(0.02)
+    wait_until(lambda: (c.get(f"/api/jobs/{jid}").json().get("result") or {}).get("status")
+               == "indexing", "the run to start indexing")
     assert c.delete(f"/api/jobs/{jid}").json() == {"cancelling": jid}
     gate.set()
     job = _wait(c, jid)
@@ -141,7 +132,11 @@ def test_it_never_starts_on_its_own(tmp_path, monkeypatch):
         c.get("/api/library/browse", params={"path": str(media)})
         c.get("/api/search/folder/index-status", params={"path": str(media)})
         c.get("/api/search/folder", params={"path": str(media), "query": "make it so"})
-        time.sleep(0.2)
+        # What the start itself runs has ended, and none of it submitted a job.
+        for t in threading.enumerate():
+            if t.name in ("qc-line-index", "qc-listing-warm", "qc-stt-resume"):
+                t.join(PATIENCE)
+                assert not t.is_alive(), t.name
         assert c.get("/api/search/library/index").json() == {
             "job": None, "last": None, "failures": "/api/search/library/index/failures"}
         assert c.get("/api/jobs").json()["jobs"] == []
@@ -253,27 +248,25 @@ def test_a_symlinked_root_is_indexed_under_the_paths_views_read(tmp_path, monkey
     assert (st["indexed"], st["no_subs"]) == (2, 1)
 
 
-def test_a_server_stop_records_the_run_as_interrupted(tmp_path, monkeypatch):
+def test_a_server_stop_records_the_run_as_interrupted(tmp_path, monkeypatch, hold):
     # JB-9: a restart (systemd stop) cancelled the run, which then read "cancelled".
     media = _library(tmp_path, subtitled=3, silent=0)
-    gate, started = threading.Event(), threading.Event()
+    gate, started = hold(), threading.Event()
     real = SubtitleCache.resolve
 
     def slow(self, video, track=None, fresh=False):
         started.set()
-        gate.wait(5)
+        gate.wait()
         return real(self, video, track)
 
     monkeypatch.setattr(SubtitleCache, "resolve", slow)
     with _client(tmp_path, media, monkeypatch) as c:
         c.post("/api/search/library/index")
-        assert started.wait(5)
+        assert started.wait(PATIENCE)
     gate.set()
     log = tmp_path / "state" / "library_index.json"
-    end = time.monotonic() + 5
-    while (json.loads(log.read_text())["status"] in ("scanning", "indexing")
-           and time.monotonic() < end):
-        time.sleep(0.05)
+    wait_until(lambda: json.loads(log.read_text())["status"] not in ("scanning", "indexing"),
+               "the run to stop")
     rec = json.loads(log.read_text())
     assert rec["status"] == "interrupted" and "restart" in rec["summary"]
 
@@ -334,7 +327,7 @@ def test_the_owner_map_is_built_without_holding_up_cache_writes(tmp_path):
         yield from real_entries()
         t = threading.Thread(target=lambda: (cache._own("/m/new.mkv", "x.json"), wrote.set()))
         t.start()
-        assert wrote.wait(2), "a cache write waited for the map to be built"
+        assert wrote.wait(PATIENCE), "a cache write waited for the map to be built"
 
     cache._entries = entries
     reads = []

@@ -37,6 +37,7 @@ from quipclipper_web.app import (
     create_app,
 )
 from quipclipper_web.config import Settings
+from waits import wait_until
 
 FRONTEND = Path(__file__).resolve().parents[2] / "frontend" / "app.js"
 # The Nix build packages web/backend alone, so the frontend isn't next to the tests there.
@@ -390,12 +391,15 @@ def test_round_trip_index_file(served, capsys):
     assert code == 0, out
     res = _last_json(out)
     assert res["queued"] == 1 and res["files"][0]["media"] == str(video)
-    for _ in range(100):
+    st = {}
+
+    def settled():
+        nonlocal st
         code, out = _run(transport, ["index.file-status"], capsys)
         st = _last_json(out)
-        if st["recent"] and not st["pending"] and st["job_id"] is None:
-            break
-        __import__("time").sleep(0.05)
+        return st["recent"] and not st["pending"] and st["job_id"] is None
+
+    wait_until(settled, lambda: f"the re-index queue: {st}")
     assert [r["status"] for r in st["recent"]] == ["indexed"]
     # Nothing it can use: the command fails.
     code, out = _run(transport, ["index.file", "/etc/passwd"], capsys)

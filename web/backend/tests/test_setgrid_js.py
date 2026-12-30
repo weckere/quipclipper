@@ -18,6 +18,7 @@ from pathlib import Path
 import pytest
 
 from quipclipper import setedit as se
+from waits import PATIENCE
 
 FRONTEND = Path(__file__).resolve().parents[2] / "frontend"
 NODE = shutil.which("node")
@@ -48,7 +49,7 @@ process.stdout.write(JSON.stringify({ out, moves, after, drops, stays, sizes }))
 
 def _node(cases: list, extra: dict) -> dict:
     proc = subprocess.run([NODE, "-e", RUNNER, str(FRONTEND / "setgrid.js"), json.dumps(extra)],
-                          input=json.dumps(cases), capture_output=True, text=True, timeout=60)
+                          input=json.dumps(cases), capture_output=True, text=True, timeout=PATIENCE)
     assert proc.returncode == 0, proc.stderr
     return json.loads(proc.stdout)
 

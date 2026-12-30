@@ -28,6 +28,7 @@ from quipclipper_web.line_index import (
     FILE_NAME, LineIndex, _decode, _decode_place, _encode, _encode_place,
 )
 from quipclipper_web.sub_cache import SubtitleCache
+from waits import PATIENCE, wait_until
 
 LINES = [
     "You're gonna need a bigger boat.", "May the Force be with you.", "I'll be back.",
@@ -158,11 +159,9 @@ def test_files_not_yet_in_the_index_are_still_searched(tmp_path, lib):
     # The backfill fills it in from the cache (no extraction), and the results stay.
     c.app.state  # noqa: B018 - the app is built
     with c:  # runs the lifespan: the backfill thread starts with the server
-        for _ in range(500):
-            st = c.get("/api/search/line-index").json()
-            if st["backfill"]["state"] in ("ready", "failed"):
-                break
-            threading.Event().wait(0.01)
+        wait_until(lambda: c.get("/api/search/line-index").json()["backfill"]["state"]
+                   in ("ready", "failed"), "the backfill")
+        st = c.get("/api/search/line-index").json()
         assert st["backfill"]["state"] == "ready", st
         assert st["entries"] == 24 and st["backfill"]["added"] == 24
         assert _search(c, lib, "make it so") == before
@@ -179,10 +178,7 @@ def test_reindex_and_removal_keep_the_index_right(tmp_path, lib):
     assert _search(c, lib, "quokka sings at midnight")["count"] == 0  # changed, not indexed
     r = c.post("/api/index/file", json={"paths": [str(v)]})
     assert r.status_code in (200, 202), r.text
-    for _ in range(500):
-        if _search(c, lib, "quokka sings at midnight")["count"]:
-            break
-        threading.Event().wait(0.01)
+    wait_until(lambda: _search(c, lib, "quokka sings at midnight")["count"], "the new line")
     hit = _search(c, lib, "quokka sings at midnight")
     assert [m["path"] for m in hit["matches"]] == [str(v)]
     assert c.get("/api/search/line-index").json()["entries"] == 24  # the old entry went
@@ -341,7 +337,7 @@ def test_the_whole_library_is_listed_when_the_server_starts(tmp_path, lib, monke
     with TestClient(app) as c:
         for t in threading.enumerate():
             if t.name == "qc-listing-warm":
-                t.join(30)
+                t.join(PATIENCE)
         c.headers["X-Quipclipper"] = "1"
         r = c.get("/api/search/folder", params={"path": [str(lib)], "query": "make it so"})
         assert r.status_code == 200 and r.json()["count"]
@@ -750,7 +746,7 @@ def test_searches_scoring_whole_files_take_turns_while_building(tmp_path, lib, m
     assert len(held) == 2  # all of it from the index: no turn to wait for
 
 
-def test_big_searches_take_turns_and_the_surplus_is_refused(tmp_path, lib, monkeypatch):
+def test_big_searches_take_turns_and_the_surplus_is_refused(tmp_path, lib, monkeypatch, hold):
     """Outside a build too: a query in a script without spaces, or a failed index, makes a
     library search score every file whole. One runs, a few wait, the next is a 503."""
     from concurrent.futures import ThreadPoolExecutor
@@ -768,7 +764,7 @@ def test_big_searches_take_turns_and_the_surplus_is_refused(tmp_path, lib, monke
     alone = ask(kanji).json()  # 24 files is few: no turns
     monkeypatch.setattr(li, "WHOLE_MAX", 12)
 
-    asked, turns, go = [], threading.Semaphore(0), threading.Event()
+    asked, turns, go = [], threading.Semaphore(0), hold()
     held, search = app_mod._held, app_mod.engine_search
 
     def spy_held(gate, check):
@@ -777,7 +773,7 @@ def test_big_searches_take_turns_and_the_surplus_is_refused(tmp_path, lib, monke
 
     def slow(*a, **k):
         asked.append(threading.current_thread())
-        go.wait(60)
+        go.wait()
         return search(*a, **k)
 
     monkeypatch.setattr(app_mod, "_held", spy_held)
@@ -786,7 +782,7 @@ def test_big_searches_take_turns_and_the_surplus_is_refused(tmp_path, lib, monke
         try:
             two = [pool.submit(ask, kanji) for _ in range(2)]
             for _ in two:
-                assert turns.acquire(timeout=60)
+                assert turns.acquire(timeout=PATIENCE)
             r = ask(kanji)
             assert r.status_code == 503 and r.headers["Retry-After"] == "30"
             assert "busy" in r.json()["detail"]
@@ -855,7 +851,10 @@ def test_shutdown_stops_the_backfill(tmp_path, lib, monkeypatch):
 
     monkeypatch.setattr(SubtitleCache, "read_entry", read)
     with _client(tmp_path, lib):
-        reading.wait()
+        assert reading.wait(PATIENCE)
+    for t in threading.enumerate():  # the shutdown waits for it, but only 5 s
+        if t.name == "qc-line-index":
+            t.join(PATIENCE)
     assert made[0].status["state"] == "stopped" and len(seen) == 1
     assert not [t for t in threading.enumerate() if t.name == "qc-line-index"]
 

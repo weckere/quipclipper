@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import time
 from pathlib import Path
 from unittest.mock import patch
 from urllib.parse import parse_qsl
@@ -13,6 +12,7 @@ from fastapi.testclient import TestClient
 from quipclipper_web import lslink
 from quipclipper_web.app import create_app
 from quipclipper_web.config import Settings
+from waits import wait_job as _wait
 
 SERVER = "https://quip.example"
 
@@ -179,15 +179,6 @@ def _client(tmp_path: Path, public_url: str | None = SERVER, sub: str = ""):
     client = TestClient(create_app(Settings.from_env(env)))
     client.headers["X-Quipclipper"] = "1"
     return client, media, clips
-
-
-def _wait(client: TestClient, job_id: str) -> dict:
-    for _ in range(100):
-        job = client.get(f"/api/jobs/{job_id}").json()
-        if job["status"] in ("done", "failed", "cancelled"):
-            return job
-        time.sleep(0.05)
-    return job
 
 
 def _fake_cut(*_args, **kwargs):

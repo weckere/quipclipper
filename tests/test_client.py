@@ -121,7 +121,7 @@ def test_the_transport_never_follows_a_redirect():
             pass
 
     srv = http.server.HTTPServer(("127.0.0.1", 0), H)
-    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    threading.Thread(target=srv.serve_forever, args=(0.01,), daemon=True).start()
     try:
         resp = UrllibTransport(f"http://127.0.0.1:{srv.server_port}", "tok").request(
             "GET", "/api/health", [], None)

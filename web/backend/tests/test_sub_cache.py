@@ -6,7 +6,6 @@ These stub out the engine's resolve_subtitles so no ffmpeg/media is needed.
 from __future__ import annotations
 
 import threading
-import time
 from pathlib import Path
 
 import pytest
@@ -15,6 +14,7 @@ from quipclipper.models import Cue
 from quipclipper.subtitles import ResolvedSubtitles
 from quipclipper_web import sub_cache as sub_cache_mod
 from quipclipper_web.sub_cache import SubtitleCache
+from waits import wait_until
 
 VIDEO = Path("/fake/movie.mkv")  # never stat'd; _source_mtime falls back to 0.0
 
@@ -24,7 +24,7 @@ def cache(tmp_path):
     return SubtitleCache(tmp_path)
 
 
-def _stub_resolver(monkeypatch, *, chosen_track=2, counter=None, delay=0.0):
+def _stub_resolver(monkeypatch, *, chosen_track=2, counter=None, before=None):
     """Patch resolve_subtitles to return deterministic cues.
 
     Mimics auto-selection: when called with track=None, reports `chosen_track`
@@ -33,8 +33,8 @@ def _stub_resolver(monkeypatch, *, chosen_track=2, counter=None, delay=0.0):
     def fake(subs=None, video=None, track=None, langs=None):
         if counter is not None:
             counter["n"] += 1
-        if delay:
-            time.sleep(delay)
+        if before is not None:
+            before()
         resolved_track = chosen_track if track is None else track
         return ResolvedSubtitles(
             cues=[Cue(index=0, start=0.0, end=1.0, text=f"track={resolved_track}")],
@@ -81,7 +81,18 @@ def test_auto_resolve_dual_keys_concrete_track(cache, monkeypatch):
 
 def test_inflight_lock_dedupes_concurrent_cold(cache, monkeypatch):
     counter = {"n": 0}
-    _stub_resolver(monkeypatch, counter=counter, delay=0.2)
+    asked = []
+    lock_for = cache._inflight_lock
+
+    def ask(key):
+        lk = lock_for(key)
+        asked.append(lk)
+        return lk
+
+    monkeypatch.setattr(cache, "_inflight_lock", ask)
+    # The extraction goes on until all five callers have come for the file's lock.
+    _stub_resolver(monkeypatch, counter=counter,
+                   before=lambda: wait_until(lambda: len(asked) == 5, "the other callers"))
 
     results: list[str] = []
     threads = [

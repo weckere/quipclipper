@@ -9,7 +9,6 @@ import platform
 import subprocess
 import sys
 import threading
-import time
 from pathlib import Path
 
 import pytest
@@ -21,6 +20,7 @@ from quipclipper_web import sub_cache as sub_cache_mod
 from quipclipper_web.app import create_app
 from quipclipper_web.config import Settings
 from quipclipper_web.sub_cache import SubtitleCache
+from waits import PATIENCE, wait_until
 
 SRT = "1\n00:00:01,000 --> 00:00:03,000\nMake it so.\n"
 NEW_SRT = "1\n00:00:01,000 --> 00:00:03,000\nTea, Earl Grey, hot.\n"
@@ -52,14 +52,17 @@ def _client(tmp_path, media, **env) -> TestClient:
     return c
 
 
-def _settle(c: TestClient, timeout: float = 10) -> dict:
-    end = time.monotonic() + timeout
-    while time.monotonic() < end:
+def _settle(c: TestClient) -> dict:
+    """The re-index queue's status once it is empty and its job is over."""
+    st: dict = {}
+
+    def settled() -> bool:
+        nonlocal st
         st = c.get("/api/index/file").json()
-        if st["job_id"] is None and not st["pending"]:
-            return st
-        time.sleep(0.05)
-    raise AssertionError(st)
+        return st["job_id"] is None and not st["pending"]
+
+    wait_until(settled, lambda: f"the re-index queue: {st}")
+    return st
 
 
 def test_changed_is_told_from_never_indexed(tmp_path, lib):
@@ -87,10 +90,8 @@ def test_views_report_changed_files_and_search_leaves_them_out(tmp_path, lib):
     show = lib / "show"
     c.post("/api/search/library/index")
     _settle(c)
-    for _ in range(100):
-        if c.get("/api/search/library/index").json()["job"] is None:
-            break
-        time.sleep(0.05)
+    wait_until(lambda: c.get("/api/search/library/index").json()["job"] is None,
+               "the library run")
     assert "Make it so." in [m["text"] for m in c.get("/api/search/folder", params={
         "path": str(lib), "query": "make it so"}).json()["matches"]]
     (show / "a.srt").write_text(NEW_SRT)
@@ -168,22 +169,23 @@ def test_the_badge_button_reindexes_what_the_check_found(tmp_path, lib):
     assert c.post("/api/index/changes/reindex").json()["queued"] == 0
 
 
-def test_hourly_timer_skips_overlap_keeps_last_on_a_missing_root_and_can_be_off(tmp_path):
+def test_hourly_timer_skips_overlap_keeps_last_on_a_missing_root_and_can_be_off(
+        tmp_path, hold):
     log = ic.ChangeLog(tmp_path)
-    gate, started = threading.Event(), threading.Event()
+    gate, started = hold(), threading.Event()
 
     def slow_scan():
         started.set()
-        gate.wait(5)
+        gate.wait()
         yield Path("/m/a.mkv"), "changed"
 
     check = ic.HourlyCheck(log, slow_scan, interval=3600)
     t = threading.Thread(target=check.run_once)
     t.start()
-    assert started.wait(5)
+    assert started.wait(PATIENCE)
     assert check.running and check.run_once() is None  # one still running: skipped
     gate.set()
-    t.join(5)
+    t.join(PATIENCE)
     assert log.summary()["changed"] == 1
 
     def gone():
@@ -220,7 +222,7 @@ def test_the_timer_thread_lowers_its_io_class_not_its_cpu_priority(tmp_path):
     main_nice = os.getpriority(os.PRIO_PROCESS, 0)
     check.start()
     try:
-        assert ran.wait(5)
+        assert ran.wait(PATIENCE)
     finally:
         check.stop()
     assert set(check.priority) <= {"io_idle"}
@@ -247,23 +249,21 @@ def test_the_check_waits_while_the_library_is_being_indexed(tmp_path):
 def test_one_bad_pass_does_not_end_the_hourly_check(tmp_path):
     # JB-3: anything but OSError killed the thread for good, with last_check null.
     log = ic.ChangeLog(tmp_path)
-    calls = []
+    calls, again = [], threading.Event()
 
     def scan():
         calls.append(1)
         if len(calls) == 1:
             raise UnicodeEncodeError("utf-8", "\udce9", 0, 1, "surrogates not allowed")
+        again.set()
         return iter(())
 
     check = ic.HourlyCheck(log, scan, interval=0.05, first_delay=0.01)
     check.start()
     try:
-        end = time.monotonic() + 5
-        while len(calls) < 2 and time.monotonic() < end:
-            time.sleep(0.01)
+        assert again.wait(PATIENCE), "no pass after the bad one"
     finally:
         check.stop()
-    assert len(calls) >= 2
     assert ic.HourlyCheck(log, scan, interval=1e12).interval == ic.MAX_INTERVAL
 
 

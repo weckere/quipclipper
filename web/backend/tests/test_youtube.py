@@ -23,6 +23,7 @@ from quipclipper_web.youtube_items import (
     make_ref,
     parse_ref,
 )
+from waits import wait_job as _wait
 
 VID = "dQw4w9WgXcQ"
 REF = f"yt:{VID}"
@@ -412,13 +413,12 @@ def test_add_job_fails_on_ytdlp_error(tmp_path, monkeypatch):
     assert "403" in job["error"]
 
 
-def test_add_dedupes_in_flight(tmp_path, monkeypatch):
-    import threading
-    gate = threading.Event()
+def test_add_dedupes_in_flight(tmp_path, monkeypatch, hold):
+    gate = hold()
     real = youtube_items.YouTubeStore.add
 
     def blocking_add(self, url, langs):
-        gate.wait(5)
+        gate.wait()
         return real(self, url, langs)
 
     monkeypatch.setattr(youtube_items.YouTubeStore, "add", blocking_add)
@@ -741,16 +741,14 @@ def test_download_endpoint_uses_configured_youtube_dir(tmp_path, monkeypatch):
     assert (dl / "Test Video [dQw4w9WgXcQ].vtt").is_file()
 
 
-def test_concurrent_download_posts_return_the_same_job(tmp_path, monkeypatch):
+def test_concurrent_download_posts_return_the_same_job(tmp_path, monkeypatch, hold):
     """M3: a repeat download POST while one is in flight returns the SAME job,
     not a duplicate — the store lock + the endpoint's in-flight map."""
-    import threading
-
-    gate = threading.Event()
+    gate = hold()
     orig = youtube_items.YouTubeStore.download
 
     def blocking_download(self, video_id):
-        gate.wait(5)  # hold the job "running" until the test releases it
+        gate.wait()  # hold the job "running" until the test releases it
         return orig(self, video_id)
 
     monkeypatch.setattr(youtube_items.YouTubeStore, "download", blocking_download)
@@ -803,16 +801,6 @@ def _clip_setup(tmp_path, monkeypatch, urls):
     import quipclipper_web.app as app_mod
     monkeypatch.setattr(app_mod, "cut_clip", fake_cut)
     return client, captured
-
-
-def _wait(client, job_id):
-    import time as _t
-    for _ in range(100):
-        j = client.get(f"/api/jobs/{job_id}").json()
-        if j["status"] in ("done", "failed"):
-            return j
-        _t.sleep(0.05)
-    raise AssertionError("job never finished")
 
 
 def test_clip_video_exact_uses_url_pair(tmp_path, monkeypatch):

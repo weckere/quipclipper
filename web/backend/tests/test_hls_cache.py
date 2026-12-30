@@ -18,6 +18,7 @@ from quipclipper_web import hls_cache
 from quipclipper_web.app import create_app
 from quipclipper_web.config import Settings
 from test_hls_segments import INIT, _playlist, _uris, env  # noqa: F401 (env: a fixture)
+from waits import PATIENCE
 
 NOW = 2_000_000_000.0
 LONG_AGO = NOW - 3600                    # past IN_USE, within IDLE
@@ -200,7 +201,7 @@ def test_the_server_starts_the_timer(tmp_path, monkeypatch):
                                   "QC_STATE_DIR": str(tmp_path / "state"),
                                   "QC_INDEX_CHECK_INTERVAL": "0"})
     with TestClient(create_app(settings)):
-        assert started.wait(60)
+        assert started.wait(PATIENCE)
 
 
 @pytest.fixture

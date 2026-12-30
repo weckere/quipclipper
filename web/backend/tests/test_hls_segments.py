@@ -19,6 +19,7 @@ from fastapi.testclient import TestClient
 from quipclipper_web import hls_segments, start_links
 from quipclipper_web.app import create_app
 from quipclipper_web.config import Settings
+from waits import PATIENCE
 
 KEYFRAMES = [i * 4.0 for i in range(151)]      # a keyframe every 4 s of a 600 s film
 
@@ -298,7 +299,7 @@ def test_the_segments_join_into_the_film_with_seamless_audio(tmp_path):
                     "-i", "testsrc=size=160x90:rate=25", "-f", "lavfi",
                     "-i", "sine=frequency=440:sample_rate=48000", "-t", "30",
                     "-c:v", "libx264", "-g", "50", "-c:a", "ac3", "-shortest",
-                    str(film)], check=True, timeout=120)
+                    str(film)], check=True, timeout=PATIENCE)
     settings = Settings.from_env({"QC_MEDIA_ROOTS": str(media), "QC_CLIPS_DIR": str(tmp_path),
                                   "QC_STATE_DIR": str(tmp_path / "state")})
     with TestClient(create_app(settings)) as c:

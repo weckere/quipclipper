@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import json
-import time
 import zipfile
 from pathlib import Path
 from unittest.mock import patch
@@ -13,6 +12,7 @@ from fastapi.testclient import TestClient
 from quipclipper_web import lsset
 from quipclipper_web.app import create_app
 from quipclipper_web.config import Settings
+from waits import wait_job as _wait
 
 
 # --- the pure parts ----------------------------------------------------------------------
@@ -78,15 +78,6 @@ def _client(tmp_path: Path):
     })))
     client.headers["X-Quipclipper"] = "1"
     return client, media, clips
-
-
-def _wait(client: TestClient, job_id: str) -> dict:
-    for _ in range(100):
-        job = client.get(f"/api/jobs/{job_id}").json()
-        if job["status"] in ("done", "failed", "cancelled"):
-            return job
-        time.sleep(0.05)
-    return job
 
 
 def _fake_cut(*_args, **kwargs):

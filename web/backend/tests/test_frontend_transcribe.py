@@ -16,6 +16,7 @@ import subprocess
 from pathlib import Path
 
 import pytest
+from waits import PATIENCE
 
 FRONTEND = Path(__file__).resolve().parents[2] / "frontend"
 pytestmark = pytest.mark.skipif(not (FRONTEND / "app.js").exists(),
@@ -333,7 +334,7 @@ const out = {};
 def test_the_transcript_bar_in_node(tmp_path):
     script = tmp_path / "stt.js"
     script.write_text(STT_HARNESS)
-    run = subprocess.run([NODE, str(script), str(FRONTEND / "app.js")], capture_output=True, text=True, timeout=30)
+    run = subprocess.run([NODE, str(script), str(FRONTEND / "app.js")], capture_output=True, text=True, timeout=PATIENCE)
     assert run.returncode == 0, run.stderr
     result = json.loads(run.stdout)
     assert result == {k: True for k in result} and len(result) == 15, result
@@ -499,7 +500,7 @@ def test_removing_orphaned_transcripts_in_node(tmp_path):
     # FE-4, FE-5, FE-8c.
     script = tmp_path / "orphans.js"
     script.write_text(ORPHANS_HARNESS)
-    run = subprocess.run([NODE, str(script), str(FRONTEND / "app.js")], capture_output=True, text=True, timeout=30)
+    run = subprocess.run([NODE, str(script), str(FRONTEND / "app.js")], capture_output=True, text=True, timeout=PATIENCE)
     assert run.returncode == 0, run.stderr
     result = json.loads(run.stdout)
     assert result == {k: True for k in result} and len(result) == 6, result

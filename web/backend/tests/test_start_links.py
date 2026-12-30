@@ -24,6 +24,7 @@ from quipclipper_web import app as app_mod
 from quipclipper_web import media_links, start_links
 from quipclipper_web.app import create_app
 from quipclipper_web.config import Settings
+from waits import PATIENCE
 
 CSRF = {"X-Quipclipper": "1"}
 T0 = 1_800_000_000.0
@@ -425,7 +426,13 @@ def test_the_cut_is_killed_when_the_client_goes_away():
 def test_the_cut_is_killed_when_the_response_is_cancelled():
     proc, running = FakeProc(chunks=[]), set()
     running.add(proc)
-    proc.stdout = SimpleNamespace(read=lambda _n: asyncio.sleep(3600))
+    reading = asyncio.Event()
+
+    async def read(_n):
+        reading.set()
+        await asyncio.Event().wait()  # ffmpeg has nothing yet
+
+    proc.stdout = SimpleNamespace(read=read)
     resp = app_mod._ProcStream(proc, running, media_type=start_links.SEGMENT_TYPE)
 
     async def main():
@@ -436,7 +443,7 @@ def test_the_cut_is_killed_when_the_response_is_cancelled():
             pass
 
         task = asyncio.ensure_future(resp(_scope(), receive, send))
-        await asyncio.sleep(0.01)
+        await reading.wait()  # it is sending: cancelled in the middle of the cut
         task.cancel()
         with pytest.raises(asyncio.CancelledError):
             await task
@@ -458,7 +465,7 @@ def test_the_segments_play_the_film_once_through(tmp_path):
                     "-i", "testsrc=size=160x90:rate=25", "-f", "lavfi",
                     "-i", "sine=frequency=440:sample_rate=48000", "-t", "30",
                     "-c:v", "mpeg4", "-g", "50", "-bf", "0", "-c:a", "mp2", "-shortest",
-                    str(film)], check=True, timeout=120)
+                    str(film)], check=True, timeout=PATIENCE)
     settings = Settings.from_env({"QC_MEDIA_ROOTS": str(media),
                                   "QC_CLIPS_DIR": str(tmp_path),
                                   "QC_STATE_DIR": str(tmp_path / "state")})

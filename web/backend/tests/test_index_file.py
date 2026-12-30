@@ -18,6 +18,7 @@ from quipclipper_web import sub_cache as sub_cache_mod
 from quipclipper_web.app import create_app
 from quipclipper_web.config import Settings
 from quipclipper_web.sub_cache import SubtitleCache
+from waits import PATIENCE, wait_job, wait_until
 
 SRT = "1\n00:00:01,000 --> 00:00:03,000\nMake it so.\n"
 NEW_SRT = "1\n00:00:01,000 --> 00:00:03,000\nTea, Earl Grey, hot.\n"
@@ -49,14 +50,17 @@ def _hook(c: TestClient, *paths: str, **params):
                   headers={"Authorization": f"Bearer {HOOK}"})
 
 
-def _settle(c: TestClient, timeout: float = 10) -> dict:
-    end = time.monotonic() + timeout
-    while time.monotonic() < end:
+def _settle(c: TestClient) -> dict:
+    """The re-index queue's status once it is empty and its job is over."""
+    st: dict = {}
+
+    def settled() -> bool:
+        nonlocal st
         st = c.get("/api/index/file", headers={"X-API-Key": HOOK}).json()
-        if st["job_id"] is None and not st["pending"]:
-            return st
-        time.sleep(0.05)
-    raise AssertionError(f"still re-indexing: {st}")
+        return st["job_id"] is None and not st["pending"]
+
+    wait_until(settled, lambda: f"the re-index queue: {st}")
+    return st
 
 
 def _search(c: TestClient, folder: Path, q: str) -> list[str]:
@@ -151,22 +155,22 @@ def test_bad_paths_are_reported_per_path(tmp_path, monkeypatch):
     assert _hook(c).status_code == 400  # no path at all
 
 
-def test_repeats_are_deduplicated_and_one_job_drains_them(tmp_path, monkeypatch):
+def test_repeats_are_deduplicated_and_one_job_drains_them(tmp_path, monkeypatch, hold):
     media = _media(tmp_path)
     c = _client(tmp_path, media, monkeypatch)
-    gate, started = threading.Event(), threading.Event()
+    gate, started = hold(), threading.Event()
     real = SubtitleCache.resolve
 
     def slow(self, video, track=None):
         started.set()
-        gate.wait(5)
+        gate.wait()
         return real(self, video, track)
 
     monkeypatch.setattr(SubtitleCache, "resolve", slow)
     season = media / "Show (2001) [x]" / "Season 01"
     e1, e2 = season / "Show - S01E01.mkv", season / "Show - S01E02.mkv"
     first = _hook(c, str(e1)).json()
-    assert started.wait(5)  # the job holds e1
+    assert started.wait(PATIENCE)  # the job holds e1
     # Bazarr fires once per subtitle language: e2 twice, and its subtitle once more.
     a = _hook(c, str(e2)).json()
     b = _hook(c, str(e2), str(season / "Show - S01E02.en.srt")).json()
@@ -199,32 +203,27 @@ def test_reindexing_runs_at_idle_priority(tmp_path, monkeypatch):
     assert flags == [True]
 
 
-def test_a_library_run_takes_hook_files_between_its_own(tmp_path, monkeypatch):
+def test_a_library_run_takes_hook_files_between_its_own(tmp_path, monkeypatch, hold):
     media = _media(tmp_path)
     c = _client(tmp_path, media, monkeypatch)
-    order, gate = [], threading.Event()
+    order, gate = [], hold()
     real = SubtitleCache.resolve
 
     def resolve(self, video, track=None):
         order.append(Path(video).name)
         if len(order) == 1:
-            gate.wait(5)
+            gate.wait()
         return real(self, video, track)
 
     monkeypatch.setattr(SubtitleCache, "resolve", resolve)
     lib = c.post("/api/search/library/index", headers={"X-API-Key": API}).json()["job_id"]
-    end = time.monotonic() + 5
-    while not order and time.monotonic() < end:
-        time.sleep(0.02)
+    wait_until(lambda: order, "the library run's first file")
     # The library run holds its first file; a hook names a file it hasn't reached.
     hooked = media / "Show (2001) [x]" / "Season 01" / "Show - S01E02.mkv"
     assert _hook(c, str(hooked)).status_code == 202
     gate.set()
     _settle(c)
-    end = time.monotonic() + 10
-    while c.get(f"/api/jobs/{lib}", headers={"X-API-Key": API}).json()["status"] == "running":
-        assert time.monotonic() < end
-        time.sleep(0.05)
+    _wait_job(c, lib)
     st = c.get("/api/index/file", headers={"X-API-Key": HOOK}).json()
     assert st["recent"][0]["path"] == str(hooked)
     # The library run did it in its second slot, before its own remaining files.
@@ -305,33 +304,27 @@ def test_queue_retires_its_job_under_the_add_lock():
 
 # --- release review 2 (t-m20-review-2) -----------------------------------------------
 
-def _wait_job(c: TestClient, job_id: str, timeout: float = 10) -> str:
-    end = time.monotonic() + timeout
-    while time.monotonic() < end:
-        status = c.get(f"/api/jobs/{job_id}", headers={"X-API-Key": API}).json()["status"]
-        if status not in ("queued", "running"):
-            return status
-        time.sleep(0.05)
-    raise AssertionError(f"job {job_id} still {status}")
+def _wait_job(c: TestClient, job_id: str) -> str:
+    return wait_job(c, job_id, headers={"X-API-Key": API})["status"]
 
 
-def test_a_cancelled_queued_job_does_not_wedge_the_queue(tmp_path, monkeypatch):
+def test_a_cancelled_queued_job_does_not_wedge_the_queue(tmp_path, monkeypatch, hold):
     # HK-1: a re-index job cancelled while it waited behind a library run never ran, and
     # every later hook was answered "queued" for that dead job, for good.
     media = _media(tmp_path)
     c = _client(tmp_path, media, monkeypatch)
     ep = media / "Show (2001) [x]" / "Season 01"
-    gate, started = threading.Event(), threading.Event()
+    gate, started = hold(), threading.Event()
     real = SubtitleCache.resolve
 
     def slow(self, video, track=None):
         started.set()
-        gate.wait(5)
+        gate.wait()
         return real(self, video, track)
 
     monkeypatch.setattr(SubtitleCache, "resolve", slow)
     lib = c.post("/api/search/library/index", headers={"X-API-Key": API}).json()["job_id"]
-    assert started.wait(5)
+    assert started.wait(PATIENCE)
     dead = _hook(c, str(ep / "Show - S01E02.mkv")).json()["job_id"]
     assert c.delete(f"/api/jobs/{dead}", headers={"X-API-Key": API}).status_code == 200
     gate.set()
@@ -477,13 +470,14 @@ def test_a_json_content_type_in_any_case_is_read(tmp_path, monkeypatch):
     assert r.status_code == 202, r.text
 
 
-def test_a_library_run_that_empties_the_queue_retires_the_waiting_job(tmp_path, monkeypatch):
+def test_a_library_run_that_empties_the_queue_retires_the_waiting_job(tmp_path, monkeypatch,
+                                                                      hold):
     # FE-1: the re-index job queued behind a library run stayed "queued" (and the views
     # "re-indexing") until the run ended, days later, though the run had done its files.
     media = _media(tmp_path)
     c = _client(tmp_path, media, monkeypatch)
     ep = media / "Show (2001) [x]" / "Season 01"
-    gate, started = threading.Event(), threading.Event()
+    gate, started = hold(), threading.Event()
     real = SubtitleCache.resolve
     seen: list[str] = []
 
@@ -491,12 +485,12 @@ def test_a_library_run_that_empties_the_queue_retires_the_waiting_job(tmp_path, 
         seen.append(video.name)
         if len(seen) == 1:
             started.set()
-            gate.wait(5)
+            gate.wait()
         return real(self, video, track)
 
     monkeypatch.setattr(SubtitleCache, "resolve", slow)
     lib = c.post("/api/search/library/index", headers={"X-API-Key": API}).json()["job_id"]
-    assert started.wait(5)
+    assert started.wait(PATIENCE)
     drainer = _hook(c, str(ep / "Show - S01E02.en.srt")).json()["job_id"]
     gate.set()
     _wait_job(c, lib)

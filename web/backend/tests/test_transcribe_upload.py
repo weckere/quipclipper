@@ -20,7 +20,7 @@ from pathlib import Path
 import pytest
 from fastapi.testclient import TestClient
 
-from test_transcribe_api import PATIENCE, _wait, busy_whisper  # noqa: F401
+from test_transcribe_api import busy_whisper  # noqa: F401
 
 from quipclipper import cli
 from quipclipper.client import Response
@@ -28,6 +28,8 @@ from quipclipper_web import app as web
 from quipclipper_web import pairing
 from quipclipper_web.app import create_app
 from quipclipper_web.config import Settings
+from waits import wait_job, wait_until
+from waits import wait_job as _wait
 
 needs_ffmpeg = pytest.mark.skipif(shutil.which("ffmpeg") is None, reason="needs ffmpeg")
 
@@ -100,10 +102,7 @@ def _uploads(env: dict) -> list[str]:
 
 def _wait_gone(env: dict) -> None:
     """The job's cleanup runs on its worker just after the job says it's over."""
-    deadline = time.monotonic() + PATIENCE
-    while _uploads(env):
-        assert time.monotonic() < deadline, _uploads(env)
-        time.sleep(0.05)
+    wait_until(lambda: not _uploads(env), lambda: f"the uploads to go: {_uploads(env)}")
 
 
 # --- the happy path ------------------------------------------------------------------
@@ -290,13 +289,7 @@ def test_a_transcribe_scoped_app_sees_only_its_own_jobs(env):
 
 
 def _wait_as(c, job_id, headers):
-    deadline = time.monotonic() + PATIENCE
-    while True:
-        job = c.get(f"/api/jobs/{job_id}", headers=headers).json()
-        if job["status"] in ("done", "failed", "cancelled"):
-            return job
-        assert time.monotonic() < deadline
-        time.sleep(0.05)
+    return wait_job(c, job_id, headers=headers)
 
 
 # --- the CLI: transcribe.file, against the app and run here --------------------------------

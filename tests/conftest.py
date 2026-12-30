@@ -2,7 +2,7 @@ import sys
 
 import pytest
 
-from quipclipper import idle, transcribe
+from quipclipper import client, idle, transcribe
 
 
 def pytest_configure(config):
@@ -17,6 +17,13 @@ def _isolate_cli_settings(tmp_path, monkeypatch):
     monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path / "cache"))  # update.check's answer
     for var in ("QC_URL", "QC_API_TOKEN", "QC_API_TOKEN_FILE", "QC_BUILD_COMMIT", "QC_INSTALL"):
         monkeypatch.delenv(var, raising=False)
+
+
+@pytest.fixture(autouse=True)
+def _commands_look_again_at_once(monkeypatch):
+    """A CLI command that follows a job looks at it every second; here, with no pause worth
+    the name between looks."""
+    monkeypatch.setitem(client.wait_job.__kwdefaults__, "poll", 0.01)
 
 
 # The idle launcher minus the lowering: the same interpreter, import path, folder and exec.
