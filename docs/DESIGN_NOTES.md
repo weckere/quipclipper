@@ -1042,6 +1042,12 @@ way LeadStinger arranges its own board, without a model of a tile:
   few pixels; a finger or pen holds the pad for 450 ms first, the waveform's own long press,
   so a swipe over the pads still scrolls the page and a tap selects. A drag handle on each
   pad was the alternative: at phone width it takes room the title needs.
+- *A title shrinks to its longest word.* `setgrid.js` `titleSize` is LeadStinger's rule (its
+  D-217): the largest of a few sizes at which every word fits the pad, so lines turn between
+  words, and only a word too long at the smallest one breaks. Below 480 px the board also
+  runs to the screen's edges. A row stays a row: a four-wide phone layout would show pads in
+  other rows than LeadStinger does (and drag them there), and an ellipsis hides the end that
+  tells two titles apart.
 - *An explicit Save, local undo.* Changes collect in the browser, with undo and redo over
   all of them, and Save writes the whole manifest naming the revision it was read at. A
   `409` writes nothing and lists the unsaved changes; the user reloads theirs, saves over

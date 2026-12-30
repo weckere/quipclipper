@@ -8077,6 +8077,7 @@ function setsRender() {
   if (!grid.length) {
     board.appendChild(el("p", { className: "muted set-empty", text: setEd.locked ? "No pads." : "No pads yet: Add pads… picks audio files, or drop them here." }));
   }
+  setsFitTitles();
   setsTabStop(hadFocus);
   // Toolbar.
   const dirty = setDirty();
@@ -8100,6 +8101,41 @@ function setsChanges() {
   const [a, b] = setEd.savedAt <= setEd.at ? [setEd.savedAt, setEd.at] : [setEd.at, setEd.savedAt];
   return setEd.history.slice(a + 1, b + 1).map((h) => (setEd.savedAt > setEd.at ? `undo: ${h.label}` : h.label));
 }
+
+/** Write each title as large as its longest word allows (setgrid.js titleSize), so a narrow
+ *  pad breaks lines between words. The smallest size is also set tighter; a word too long
+ *  even then is hyphenated, or broken. */
+const setsMeasure = document.createElement("canvas").getContext("2d");
+const SETS_TITLE_REM = [0.88, 0.8, 0.74, 0.68, 0.63, 0.58, 0.55];
+const SETS_TITLE_TIGHT_EM = -0.04;  // styles.css .pad-title.tight
+function setsFitTitles() {
+  const titles = [...$("set-board").querySelectorAll(".pad-title")];
+  for (const t of titles) t.style.fontSize = "";
+  if (!titles.length || !titles[0].clientWidth) return;  // not on screen: the observer below fits them then
+  const rem = parseFloat(getComputedStyle(document.documentElement).fontSize);
+  const { fontSize, fontFamily, fontWeight } = getComputedStyle(titles[0]);
+  const base = parseFloat(fontSize);
+  const sizes = [base, ...SETS_TITLE_REM.map((r) => r * rem).filter((px) => px < base - 0.1)];
+  const least = sizes[sizes.length - 1];
+  const width = (word, px) => {
+    setsMeasure.font = `${fontWeight} ${px}px ${fontFamily}`;
+    return setsMeasure.measureText(word).width + (px === least ? word.length * px * SETS_TITLE_TIGHT_EM : 0);
+  };
+  const rooms = titles.map((t) => t.clientWidth);
+  titles.forEach((t, k) => {
+    const { size, breaks } = SG.titleSize(t.textContent, rooms[k], sizes, width);
+    if (size !== base) t.style.fontSize = `${size}px`;
+    t.classList.toggle("tight", size === least);
+    t.classList.toggle("breaks", breaks);
+  });
+}
+let setsBoardWidth = 0;
+new ResizeObserver(() => {
+  const w = $("set-board").clientWidth;
+  if (w === setsBoardWidth) return;  // its height changes with the titles
+  setsBoardWidth = w;
+  if (w) setsFitTitles();
+}).observe($("set-board"));
 
 function setsSlotLabel(r, a) { return `row ${r + 1}, slot ${a + 1}`; }
 

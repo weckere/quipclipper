@@ -415,7 +415,8 @@ a set here); each row can be **Download**ed as a `.lsset`, **Duplicate**d, **Ren
 Opening a set (`#/sets/<id>`) shows it as LeadStinger lays out its board: the setlist on
 the left, the pads in their rows with their blank slots, and the selected pad's settings on
 the right. Each row is as many slots wide as the set's row size (or as the row, if it holds
-more), so a fuller row's pads narrow, as in LeadStinger.
+more), so a fuller row's pads narrow, as in LeadStinger. A title is written smaller on a
+narrow pad, so its longest word fits on one line.
 
 - **Arrange.** Drag a pad onto a blank slot to fill it, between two pads, past a row's end,
   or into the gap between rows (or above the first, below the last) to start a new row; a

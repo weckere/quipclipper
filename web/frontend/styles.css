@@ -1443,9 +1443,12 @@ h3.set-label { margin-top: 0; }
 .pad.drop-after { box-shadow: 6px 0 0 -2px var(--accent-text); }
 .pad-blank.drop-over, .pad.drop-over { outline: 2px dashed var(--accent-text); background-color: var(--accent-soft); }
 .pad-title {
-  font-weight: 600; font-size: 0.88rem; line-height: 1.25; overflow-wrap: break-word; hyphens: auto;
+  font-weight: 600; font-size: 0.88rem; line-height: 1.25; overflow-wrap: break-word;
   display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden;
 }
+/* app.js setsFitTitles: the smallest size, and a word too long for the pad even at that. */
+.pad-title.tight { letter-spacing: -0.04em; }
+.pad-title.breaks { hyphens: auto; -webkit-hyphens: auto; }
 .pad-flags { display: flex; flex-wrap: wrap; gap: 0.25rem; font-size: 0.68rem; font-weight: 600; }
 .pad-flags span { border: 1px solid currentColor; border-radius: var(--radius-pill); padding: 0 0.35rem; }
 .pad-progress { position: absolute; left: 0; bottom: 0; height: 4px; width: 0; background: currentColor; }
@@ -1490,7 +1493,12 @@ h3.set-label { margin-top: 0; }
   .pad-row { grid-template-columns: repeat(var(--slots, 5), minmax(3.2rem, 1fr)) 0; gap: 6px; }
   .set-board { overflow-x: auto; }
   .pad, .pad-blank { min-height: 4.5rem; padding: 0.3rem; }
-  .pad-title { font-size: 0.68rem; line-height: 1.2; letter-spacing: -0.01em; }
+  .pad-title { font-size: 0.68rem; line-height: 1.2; letter-spacing: -0.01em; -webkit-line-clamp: 4; }
   .pad-flags { display: none; }  /* the slot's name and the inspector still say them */
+}
+@media (max-width: 480px) {  /* a phone: the board takes the window's whole width, so pads get 8 px more */
+  .set-board { margin: 0 -1.25rem; padding: 6px; }
+  .pad-row { gap: 4px; }
+  .pad, .pad-blank { padding: 0.3rem 0.15rem 0.3rem 0.2rem; }
 }
 @media (prefers-reduced-motion: reduce) { .pad-progress { transition: none; } }

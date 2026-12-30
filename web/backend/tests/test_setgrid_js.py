@@ -41,7 +41,8 @@ const moves = extra.moves.map(([grid, i, key]) => G.rowMove(grid, i, key));
 const after = extra.after.map(([grid, i, t]) => G.placeAfterTake(grid, i, t));
 const drops = (extra.drops || []).map(([rows, x, y, slop]) => G.dropAt(rows, x, y, slop));
 const stays = (extra.stays || []).map(([grid, i, t]) => G.staysPut(grid, i, t));
-process.stdout.write(JSON.stringify({ out, moves, after, drops, stays }));
+const sizes = (extra.sizes || []).map(([t, room, s]) => G.titleSize(t, room, s, (w, px) => w.length * px));
+process.stdout.write(JSON.stringify({ out, moves, after, drops, stays, sizes }));
 """
 
 
@@ -200,6 +201,23 @@ def test_where_a_dragged_pad_lands():
     got = _node([], {"moves": [], "after": [], "drops": drops, "stays": stays})
     assert got["drops"] == [*points.values(), {"kind": "row", "row": 1}, None]
     assert got["stays"] == [True, True, False, False, True, True, False]
+
+
+@needs_frontend
+@needs_node
+def test_a_title_shrinks_until_its_longest_word_fits():
+    """titleSize, with a stand-in font whose every letter is as wide as its size."""
+    sizes = [10, 8, 6]
+    got = _node([], {"moves": [], "after": [], "sizes": [
+        ["Red Alert", 51, sizes],     # its longest word just fits
+        ["Red Alert", 50, sizes],     # a pixel short: a size down
+        ["Frequencies", 67, sizes],
+        ["Frequencies", 60, sizes],   # too long at any size: the smallest, and it breaks
+        ["Yellow-Alert", 71, sizes],  # a line may turn after the hyphen
+        ["", 20, sizes]]})["sizes"]
+    assert got == [{"size": 10, "breaks": False}, {"size": 8, "breaks": False},
+                   {"size": 6, "breaks": False}, {"size": 6, "breaks": True},
+                   {"size": 10, "breaks": False}, {"size": 10, "breaks": False}]
 
 
 @needs_frontend

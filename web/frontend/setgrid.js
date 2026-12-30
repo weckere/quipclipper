@@ -439,6 +439,17 @@
     return target.kind === "gap" && target.row === row && (target.at === at || target.at === at + 1);
   }
 
+  /** The size a pad writes its title at: the largest of `sizes` (largest first) at which
+   *  every word fits `room`, so it wraps between words and not inside one (LeadStinger's
+   *  title_size, D-217); the smallest when none does, and then `breaks` says a word must.
+   *  `measure(word, size)` is a word's width. A line may also turn after a hyphen. */
+  function titleSize(title, room, sizes, measure) {
+    const words = title.match(/[^\s-]+-*|-+/g) || [];
+    const fits = (size) => words.every((w) => measure(w, size) <= room - 1);
+    const size = sizes.find(fits);
+    return size === undefined ? { size: sizes[sizes.length - 1], breaks: true } : { size, breaks: false };
+  }
+
   /** The tile's audible span: [start, end] in seconds of the file (end null: its end). */
   function trimOf(tile) {
     const start = typeof tile.trim_start === "number" ? tile.trim_start : 0;
@@ -449,7 +460,7 @@
   const api = {
     COLORS, COLOR_FILL, FIELDS, DEFAULT_COLUMNS, GAIN_DB_MAX, FADE_MAX, EditError,
     derive, put, find, take, gridOf, columnsOf, arrange, apply, pressOf, rowMove,
-    placeAfterTake, dropAt, staysPut, trimOf,
+    placeAfterTake, dropAt, staysPut, titleSize, trimOf,
   };
   if (typeof module !== "undefined" && module.exports) module.exports = api;
   else root.SetGrid = api;

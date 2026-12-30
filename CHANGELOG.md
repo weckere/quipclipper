@@ -62,6 +62,11 @@ Every commit on `dev` that changes behaviour adds a line under **Unreleased**;
   scrolls when the finger nears its top or bottom. A swipe still scrolls and a tap still
   selects. Mouse and pen drags now go the same way, and Esc drops the pad back where it was;
   letting a pad go where it already is no longer counts as a change.
+- **Long words stay whole on a phone's pads.** The set editor writes each title as large as
+  its longest word allows, as LeadStinger does, and at phone width the board uses the whole
+  width of the screen, so "Computer", "Frequencies" and "Acknowledged" no longer break
+  mid-word at 375 px. Rows keep their five pads; only a word too long at the smallest size
+  still breaks.
 
 ## [0.12.0] - 2026-12-11
 
