@@ -28,6 +28,7 @@ import time
 import xml.etree.ElementTree as ET
 from pathlib import Path
 
+from quipclipper.languages import two_letter
 from quipclipper.models import Cue
 from quipclipper.subtitles import find_sidecar, load_subtitles
 
@@ -116,27 +117,14 @@ def _run_ytdlp(args: list[str], timeout: int = _YTDLP_TIMEOUT) -> str:
     return proc.stdout
 
 
-# QC_SUBTITLE_LANGS is documented with ISO-639-2 codes ("eng,spa") because the
-# embedded-track selector matches those; YouTube caption tags are ISO-639-1
-# ("en", "es"). Map the common 3-letter codes so a docs-per-the-README config
-# doesn't silently fetch no captions; unknown values pass through unchanged.
-_ISO639_2_TO_1 = {
-    "eng": "en", "spa": "es", "fre": "fr", "fra": "fr", "ger": "de", "deu": "de",
-    "ita": "it", "por": "pt", "jpn": "ja", "kor": "ko", "chi": "zh", "zho": "zh",
-    "rus": "ru", "dut": "nl", "nld": "nl", "swe": "sv", "nor": "no", "dan": "da",
-    "fin": "fi", "pol": "pl", "ara": "ar", "hin": "hi", "tur": "tr", "ces": "cs",
-    "cze": "cs", "ell": "el", "gre": "el", "heb": "he", "hun": "hu", "ind": "id",
-    "tha": "th", "ukr": "uk", "vie": "vi",
-}
-
-
 def _yt_lang_tags(langs: list[str]) -> list[str]:
     """Language tags for yt-dlp --sub-langs: normalize 3-letter codes to
-    YouTube's 2-letter tags, keeping the originals too (harmless, and covers
-    the odd channel that labels captions with a 3-letter tag)."""
+    YouTube's 2-letter tags (QC_SUBTITLE_LANGS may hold either: ``eng,spa``),
+    keeping the originals too (harmless, and covers the odd channel that labels
+    captions with a 3-letter tag)."""
     out: list[str] = []
     for lang in langs:
-        norm = _ISO639_2_TO_1.get(lang.lower())
+        norm = two_letter(lang)
         if norm and norm not in out:
             out.append(norm)
         if lang not in out:

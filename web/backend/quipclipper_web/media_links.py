@@ -44,6 +44,8 @@ from pathlib import Path
 from typing import Callable
 from urllib.parse import quote
 
+from quipclipper.languages import lang_matches, region_gap
+
 from . import pairing
 
 KEY_FILE = "media-link.key"
@@ -111,14 +113,21 @@ def link_name(name: str) -> str:
 
 def _same_language(tag: str | None, want: str) -> bool:
     """``eng`` matches ``en`` and ``en-US``; an untagged track matches nothing."""
-    tag, want = (tag or "").lower(), want.lower()
-    return bool(tag) and tag != "und" and (tag.startswith(want) or want.startswith(tag))
+    return (tag or "").lower() != "und" and lang_matches(tag, want)
+
+
+def _order(tag: str | None, want: str, hearing_impaired: bool) -> tuple[bool, bool, int]:
+    """Sort key among subtitles in one language: another region than the one asked for
+    (pt-PT for pt-BR) last, then full dialogue before SDH, then the closest tag."""
+    gap = region_gap(tag, want)
+    return gap == 2, hearing_impaired, gap
 
 
 def pick_subtitles(video: Path, language: str) -> dict | None:
     """The subtitles a link for ``video`` in ``language`` serves: the first non-forced
     text sidecar in that language (``{"x": path}``), else the first non-forced text track
-    embedded in it (``{"t": index}``); full dialogue before SDH. None when there is none.
+    embedded in it (``{"t": index}``); the region asked for before another, full dialogue
+    before SDH. None when there is none.
     Sidecars come first, as they do everywhere else (resolve_subtitles)."""
     from quipclipper import subtitles as subs
 
@@ -126,14 +135,14 @@ def pick_subtitles(video: Path, language: str) -> dict | None:
     for p in subs._sidecar_candidates(video):
         lang, forced, hi, _ = subs._sidecar_tags(video.stem, p)
         if not forced and _same_language(lang, language):
-            sidecars.append((hi, p.name.lower(), p))
+            sidecars.append((_order(lang, language, hi), p.name.lower(), p))
     if sidecars:
         return {"x": str(min(sidecars)[2])}
     try:
         tracks = subs.list_embedded_tracks(video)
     except RuntimeError:
         return None
-    found = [(t.hearing_impaired, t.index) for t in tracks
+    found = [(_order(t.language, language, t.hearing_impaired), t.index) for t in tracks
              if not t.forced and subs.is_text_subtitle(t) and _same_language(t.language, language)]
     return {"t": min(found)[1]} if found else None
 

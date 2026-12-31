@@ -23,6 +23,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable
 
+from quipclipper.languages import lang_matches, region_gap
 from quipclipper.subtitles import (
     _FORCED_RE, IMAGE_SUBTITLE_CODECS, SubtitleTrack, best_track,
 )
@@ -391,14 +392,6 @@ def supported_commands(s: dict) -> list[str]:
     return [c for c in cmds or [] if isinstance(c, str)]
 
 
-def lang_matches(stream_lang: Any, want: str) -> bool:
-    """A stream's language against the asked one, by prefix (``en`` matches ``eng``), the
-    way subtitle languages are matched elsewhere."""
-    have = str(stream_lang or "").casefold()
-    want = want.casefold()
-    return bool(have) and (have.startswith(want) or want.startswith(have))
-
-
 def pick_subtitle(streams: list[dict], lang: str, *, track: int | None = None,
                   sidecar: str | None = None) -> tuple[dict | None, str]:
     """The subtitle stream to turn on and how it was chosen: ``track`` (the line's
@@ -519,11 +512,13 @@ def wait_subtitle(client: JellyfinClient, session_id: str, index: int,
 
 
 def _is_full(stream: dict | None, lang: str) -> bool:
-    """A subtitle stream in ``lang`` that isn't forced-only."""
+    """A subtitle stream in ``lang``, not of another region (pt-PT for pt-BR), that isn't
+    forced-only."""
     if not stream or stream.get("Type") != "Subtitle":
         return False
     title = " ".join(str(stream.get(k) or "") for k in ("Title", "DisplayTitle"))
-    return lang_matches(stream.get("Language"), lang) and not stream.get("IsForced") \
+    return lang_matches(stream.get("Language"), lang) \
+        and region_gap(stream.get("Language"), lang) < 2 and not stream.get("IsForced") \
         and not _FORCED_RE.search(title)
 
 

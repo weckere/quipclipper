@@ -576,7 +576,7 @@ asks; CLI `media.link`.
 
 - **What it links:** `url` the file itself. `subtitles_url` the subtitle track `track` (the
   one a line was found in, as search results name it) when given; else, with `subtitles`
-  (a language code, `eng` or `en` alike), the first non-forced text subtitles in that
+  (any [code of the language](#language-codes)), the first non-forced text subtitles in that
   language, a sidecar before an embedded track and full dialogue before SDH; `null` when
   neither is asked for or there are none. `subtitles_format` is `srt` (default) or `vtt`.
   The last path segment is the file's name for the player to show; it changes nothing.
@@ -1237,8 +1237,8 @@ their ids); 502 and 503 as above. The web UI starts one second before the line (
 selection's in point when Before pads more), so the first word isn't lost while the TV
 starts.
 
-**Subtitles on play (M27).** Add `"subtitles": "eng"` (a language code; `en` matches
-Jellyfin's `eng` by prefix, as subtitle languages match elsewhere) to turn that language's
+**Subtitles on play (M27).** Add `"subtitles": "eng"` (any [code of the
+language](#language-codes): `es` finds the stream Jellyfin lists as `spa`) to turn that language's
 subtitles on once the file plays, and `"track": 3` to name the embedded subtitle track
 (`s:N`: a search hit's [`track`](#where-a-line-came-from)) the line was found in. Without
 `subtitles` nothing changes. With it, the server first waits, up to 15 s (asking every 0.5
@@ -1247,7 +1247,8 @@ now-playing item, not paused, with a position that has moved between two looks, 
 have gone on playing for 2 s since. A client lists the file at once, and reports a moving
 position a little before its player has the file's tracks; a subtitle command then fails,
 and Jellyfin for Android TV turns subtitles off over it. After a seek it only has to list
-the file. If a full stream in that language (not forced-only) is already on
+the file. If a full stream in that language (not forced-only, nor of another region: `pt-PT` for
+`pt-BR`) is already on
 (`PlayState.SubtitleStreamIndex`), nothing is sent. Otherwise the server sends Jellyfin's
 `SetSubtitleStreamIndex` general command (`POST /Sessions/{id}/Command`) with the stream's
 Jellyfin `Index` in the media source that is playing. It then waits up to 4 s for the client
@@ -1295,6 +1296,15 @@ hyphens is a 422.
 For the workspace's selection or playhead it is the track picked under **Subtitles** (or, for
 a sidecar, the server's first language), and nothing for a file without subtitles. The CLI
 sends what `--track` and `--subtitles` say.
+
+#### Language codes
+
+Wherever a subtitle language is asked for (`subtitles`, `langs`, `QC_SUBTITLE_LANGS`), any
+code of the language will do, and so will any code in a file's name, in a track's tag or in
+Jellyfin: `de`, `deu` and `ger` are one language, and so are `zh`, `zho`, `chi` and `cmn`. Case
+and region or script subtags don't count (`pt-BR` finds `por`); when several subtitles are in
+the language, the region or script asked for comes first. Every language with a two-letter code
+is known. A tag that isn't (`english`, `tlh`) matches when either one starts with the other.
 
 ### Titles and artwork (Jellyfin)
 | Method | Path | Purpose |

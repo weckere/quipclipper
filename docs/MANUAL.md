@@ -495,7 +495,7 @@ Saved per browser:
 - **Subtitle size** (Normal, Large, Extra large) and **Solid background behind
   subtitles**, for the subtitles on the video.
 - **Subtitle languages**: the order to prefer when a file has several subtitle tracks
-  (`eng,spa`); empty uses the server's `QC_SUBTITLE_LANGS`.
+  (`eng,spa` or `en,es`); empty uses the server's `QC_SUBTITLE_LANGS`.
 - **Transcription model** (when the server has both): small.en, quicker, or medium.en,
   which hears more and is about three times slower. The transcript bar's **Model** picks
   another for one run.
@@ -977,7 +977,9 @@ container's `hearing_impaired`/`forced` dispositions, with a title-text fallback
 below every normal text track, so a plain dialogue track always wins over a
 commentary transcript — it's only chosen when it's the only option. Ties keep
 container order. The preferred language is English by default; set `--langs`
-(e.g. `--langs es,en`) to change it.
+(e.g. `--langs es,en`) to change it. Any code of a language works, whichever one the file
+uses: `es` finds `spa`, `de` finds `ger` and `deu`, `por` finds `pt-BR`. A region or script
+(`pt-BR`, `zh-Hant`) picks that one when there are several, else another of the language.
 
 **Multiple sidecar files** are selected the same way. When several sit next to a
 video — `movie.en.srt`, `movie.de.srt`, `movie.hi.en.srt`, `movie.commentary.en.srt`,
@@ -1355,7 +1357,8 @@ quipclipper jellyfin.play "/srv/shows/…/S03E26.mkv" --session bravia --at 1233
 `--session` is a session id from `nowplaying --all`, or part of a device, user or client
 name; `--at` is seconds into the file. Search first and pass a hit's `start` (less a
 second) as `--at` to play a line found with `search`. `--subtitles` turns that language's
-subtitles on, and `--track` names the hit's `track`, so that very one comes on.
+subtitles on (`es` and `spa` alike), and `--track` names the hit's `track`, so that very
+one comes on.
 
 ### Titles, posters and the clips library (Jellyfin)
 

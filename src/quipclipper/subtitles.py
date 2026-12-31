@@ -21,6 +21,7 @@ from pysubs2.exceptions import Pysubs2Error
 from collections import Counter
 
 from quipclipper import idle
+from quipclipper.languages import lang_matches, region_gap
 from quipclipper.models import Cue, Match, format_timestamp
 
 # Subtitle/transcript extensions we look for next to a media file, in priority
@@ -756,13 +757,14 @@ def is_text_subtitle(t) -> bool:
 
 
 # Default subtitle-language preference for auto-selection (B14). "en" matches
-# eng/en/english. Configurable per call (web: QC_SUBTITLE_LANGS + per-request).
+# en/eng/en-US (languages.lang_matches). Configurable per call (web:
+# QC_SUBTITLE_LANGS + per-request).
 DEFAULT_SUB_LANGS = ("en",)
 
 
 def normalize_langs(langs) -> tuple[str, ...]:
     """Normalize a language-preference iterable (or comma string) to lowercase
-    prefixes; empty/None falls back to the English default."""
+    tags; empty/None falls back to the English default."""
     if langs is None:
         return DEFAULT_SUB_LANGS
     if isinstance(langs, str):
@@ -771,16 +773,25 @@ def normalize_langs(langs) -> tuple[str, ...]:
     return out or DEFAULT_SUB_LANGS
 
 
-def _lang_rank(lang: str | None, langs: tuple[str, ...]) -> int | None:
-    """Index of the best-matching preference for a track's language, or None.
-    Untagged ("", und) counts as the top preference (single-language releases)."""
+# What a preferred language's track loses when only one of the two tags names a region or
+# script (pt, pt-BR), and when they name different ones (pt-PT, pt-BR). See region_gap.
+_REGION_PENALTY = (0, 5, 40)
+
+
+def _lang_score(lang: str | None, langs: tuple[str, ...]) -> int:
+    """Points for a track's language: 100 for the last preference, 100 more for each before
+    it, 0 when it is none of them. Untagged ("", und) counts as the top preference
+    (single-language releases). A preference for another region of the language counts only
+    when no other one matches, at a penalty smaller than the step to the next language."""
     lang = (lang or "").lower()
     if not lang or lang == "und":
+        return len(langs) * 100
+    found = [(region_gap(lang, pref), i) for i, pref in enumerate(langs)
+             if lang_matches(lang, pref)]
+    if not found:
         return 0
-    for i, pref in enumerate(langs):
-        if lang.startswith(pref) or pref.startswith(lang):
-            return i
-    return None
+    gap, i = next(((g, i) for g, i in found if g < 2), found[0])
+    return (len(langs) - i) * 100 - _REGION_PENALTY[gap]
 
 
 def _track_score(t, langs: tuple[str, ...] = DEFAULT_SUB_LANGS) -> int:
@@ -791,17 +802,15 @@ def _track_score(t, langs: tuple[str, ...] = DEFAULT_SUB_LANGS) -> int:
     they rank below every text track and are only chosen when nothing else
     exists.  Among text tracks: a preferred-language track outranks other
     languages (earlier in ``langs`` ranks higher; untagged counts as the top
-    preference); within a language, forced (foreign-portion-only, minimal
-    dialogue) ranks below SDH ranks below full dialogue, and a commentary track
-    (a transcript of the commentary, not the film) ranks below them all.
+    preference), and the region or script asked for ranks above another one; within
+    a language, forced (foreign-portion-only, minimal dialogue) ranks below SDH
+    ranks below full dialogue, and a commentary track (a transcript of the
+    commentary, not the film) ranks below them all.
     """
     if not is_text_subtitle(t):
         return -1000
-    score = 0
     title = t.title or ""
-    rank = _lang_rank(getattr(t, "language", None), langs)
-    if rank is not None:
-        score += (len(langs) - rank) * 100
+    score = _lang_score(getattr(t, "language", None), langs)
     if getattr(t, "forced", False) or _FORCED_RE.search(title):
         score -= 50
     elif getattr(t, "hearing_impaired", False) or _SDH_RE.search(title):

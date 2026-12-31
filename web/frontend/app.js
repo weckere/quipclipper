@@ -7004,9 +7004,10 @@ function sidecarLang(path, sidecar) {
   const stem = path.slice(path.lastIndexOf("/") + 1).replace(/\.[^.]*$/, "").toLowerCase();
   const name = String(sidecar || "").toLowerCase();
   if (!name.startsWith(stem + ".")) return "";
-  const codes = name.slice(stem.length + 1).split(".").slice(0, -1)
-    .filter((t) => /^[a-z]{2,3}$/.test(t) && t !== "sdh" && t !== "cc");
-  return playOnLang(codes.find((t) => t !== "hi") || codes[0]);
+  let tags = name.slice(stem.length + 1).split(".").slice(0, -1)
+    .filter((t) => t && !["forced", "sdh", "cc"].includes(t));
+  if (tags.length > 1) tags = tags.filter((t) => t !== "hi");
+  return playOnLang(tags.find((t) => /^[a-z]{2,3}$/.test(t)) || tags[0]);
 }
 
 /** The subtitles to turn on with a line: {subtitles, track}, {subtitles}, or {} for none.

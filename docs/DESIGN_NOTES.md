@@ -665,6 +665,23 @@ making it the better fallback when no plain dialogue track exists.
 with no language metadata at all; treating "no tag" as "probably the release's
 primary language" means those files resolve automatically instead of failing.
 
+**Languages are compared by a table, not by prefix.** `lang_matches()` in `languages.py` is the
+only comparison, for auto-selection, media links and Play on… alike. Prefix matching found `eng`
+for `en` but not `spa` for `es` (nor `jpn`, `ger`, `zho`…), and took Estonian `est` for `es`. The
+table holds every language with an ISO 639-1 code, with its 639-2/T, 639-2/B and 639-3 codes.
+
+- *Unknown tags keep the prefix rule* (`english` for `en`), so nothing that isn't a listed code
+  stopped matching.
+- *Regions and scripts only order the matches.* A track of another region than the one asked for
+  loses 40 points, one where only one side names a region 5: `zh-Hant` still beats `zh-Hans`
+  when both are there, and `zh-Hans` beats another language when it isn't.
+- *Jellyfin's codes vary*, by its source: a subtitle file's `.es.srt` becomes `spa`, but `.de.srt`
+  `ger` in 10.10 and `deu` from 10.11, and `.pt-BR.srt` `pob`, then `pt-br`. An embedded track keeps
+  the file's own tag. So a request can't be translated into "Jellyfin's code".
+- *The web page has no table.* It sends the code it finds and the server compares.
+
+Rejected: a language package (pycountry, langcodes), a dependency for a list that hardly changes.
+
 **Cache consequence:** because auto-selection is deterministic and shared, the
 web subtitle cache can be **dual-keyed** — an extraction performed during folder
 pre-indexing (auto-select) is also stored under the concrete track index the

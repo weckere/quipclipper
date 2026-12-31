@@ -53,6 +53,16 @@ Every commit on `dev` that changes behaviour adds a line under **Unreleased**;
 
 ### Fixed
 
+- **A subtitle language matches whichever code it is written in.** `es` finds `spa`, `ja` `jpn`,
+  `de` `ger` and `deu`, `zh` `chi` and `zho`. They were compared by their first letters, so
+  Play on… said "Subtitles not set" for a `movie.es.srt` that Jellyfin lists as `spa`, and
+  `--langs es` or `QC_SUBTITLE_LANGS=es` passed over a `spa` track (and took an Estonian `est`
+  one). It holds for automatic selection, `--subtitles` of `jellyfin.play` and `media.link`,
+  and the languages YouTube captions are fetched in. Asking for a region or script (`pt-BR`,
+  `zh-Hant`) now finds the language's other subtitles when it has none of that kind. A file
+  indexed from the wrong embedded track keeps it until you index it again.
+- **Play on… reads the language of a `movie.pt-BR.srt`** (`pt`), instead of asking for the
+  server's first subtitle language.
 - **Subtitles turned on by a play no longer flicker off first on a TV.** The server sent the
   command as soon as the position moved, a moment before Jellyfin for Android TV's player has
   the file's subtitle tracks, and the app then turned subtitles off until the command was sent
