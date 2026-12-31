@@ -5287,7 +5287,8 @@ $("wf-zoom-sel").onclick = () => (wfSel() ? wfFollowSelection() : wfSetView(0, w
 $("wf-zoom-all").onclick = () => wfSetView(0, wf.dur);
 $("wf-go-head").onclick = wfGoToHead;
 ["wf-snap-zero", "wf-snap-silence", "wf-snap-cue"].forEach((id) => $(id).addEventListener("change", wfDraw));
-["clip-exact", "clip-format", "clip-audio-only"].forEach((id) => $(id).addEventListener("change", wfCutNote));
+wireBurn("clip-burn", "clip-exact");
+["clip-exact", "clip-burn", "clip-format", "clip-audio-only"].forEach((id) => $(id).addEventListener("change", wfCutNote));
 $("ss-audio").addEventListener("change", () => { wf.base = null; wfLoad(); });
 // The waveform (and its snaps) follow the Channels picker: draw just that channel or group.
 $("ss-chan").addEventListener("change", () => { wf.base = null; wfLoad(); });
@@ -5646,6 +5647,17 @@ function setClipIndicator(state, opts = {}) {
   }
 }
 
+/** Burned-in subtitles need a re-encode: while the switch is on, Exact is on and locked. */
+function wireBurn(burnId, exactId) {
+  const burn = $(burnId), exact = $(exactId);
+  let before = exact.checked;
+  burn.addEventListener("change", () => {
+    if (burn.checked) { before = exact.checked; exact.checked = true; }
+    else exact.checked = before;
+    exact.disabled = burn.checked;
+  });
+}
+
 async function makeClip() {
   if (!currentItem) return;
   // Need a selected clip range (cue selection or loaded bookmark).
@@ -5673,6 +5685,7 @@ async function makeClip() {
     lossless: !reencodeVideo && fmt === "lossless",
     backend: "auto",
     embed_subs: kind === "video",  // implicit (B17): always embed for video
+    burn_subs: kind === "video" && $("clip-burn").checked,
     split_channels: splitCh,
     split_format: fmt === "lossless" ? "wav" : fmt,
     channel_subset: splitCh ? chan : undefined,
@@ -6214,6 +6227,7 @@ function wireBatchBar(prefix) {
   };
   $(`${prefix}-batch-audio`).onchange = applyGuard;
   $(`${prefix}-batch-split`).onchange = applyGuard;
+  if ($(`${prefix}-batch-burn`)) wireBurn(`${prefix}-batch-burn`, `${prefix}-batch-exact`);
   applyGuard();  // set initial disabled state
 
   // Options live behind a toggle; their current values show as chips so the bar stays short.
@@ -6236,6 +6250,8 @@ function updateBatchSummary(prefix) {
   if ($(`${prefix}-batch-split`).checked) chips.push("Split channels");
   const exact = $(`${prefix}-batch-exact`);
   if (exact && !$(`${prefix}-batch-audio`).checked && exact.checked) chips.push("Exact");
+  const burn = $(`${prefix}-batch-burn`);
+  if (burn && !$(`${prefix}-batch-audio`).checked && burn.checked) chips.push("Subtitles burned in");
   const fmt = $(`${prefix}-batch-format`);
   chips.push(fmt.options[fmt.selectedIndex].text);
   const tpl = $(`${prefix}-batch-template`).value.trim();
@@ -6256,6 +6272,7 @@ function batchOptions(prefix) {
   // The control is optional (only the bookmarks bar has it).
   const exactEl = $(`${prefix}-batch-exact`);
   const reencodeVideo = exactEl != null && exactEl.checked && kind === "video";
+  const burnEl = $(`${prefix}-batch-burn`);
   // Which channel groups to export when splitting (e.g. just Center). All boxes
   // checked = every group (same as omitting it); none checked falls back to all.
   let splitGroups;
@@ -6271,6 +6288,7 @@ function batchOptions(prefix) {
     lossless: !reencodeVideo && fmt === "lossless",
     backend: "auto",
     embed_subs: !(audioOnly || split),
+    burn_subs: burnEl != null && burnEl.checked && kind === "video",
     split_channels: split,
     split_groups: splitGroups,
     split_format: fmt === "lossless" ? "wav" : fmt,

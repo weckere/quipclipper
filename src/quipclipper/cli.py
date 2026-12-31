@@ -1100,6 +1100,13 @@ def clip(
         "--embed-subs/--no-embed-subs",
         help="Mux the subtitle file into video clips (lossless). Embedded video subs are always kept.",
     ),
+    burn_subs: bool = typer.Option(
+        False,
+        "--burn-subs/--no-burn-subs",
+        help="Burn the subtitles into the picture of a video clip, so they show everywhere: "
+             "the lines the search reads (--track or --subs picks others), in one plain "
+             "style. Always re-encodes, so not with --lossless.",
+    ),
     default_sub_track: Optional[int] = typer.Option(None, "--default-sub-track", help="Subtitle track (s:N) to mark as the default in a video clip. Server mode."),
     template: Optional[str] = typer.Option(None, "--template", help="Output name template, e.g. '{show}/S{season}E{episode}_{title}_{timestamp}' (tokens in docs/CLI.md). Default: the clip_template setting."),
     before: float = typer.Option(2.0, "--before", "-b", help="Seconds of padding before the line."),
@@ -1129,12 +1136,20 @@ def clip(
     if query is None and start is None:
         typer.secho("Give a dialogue QUERY or --start.", fg="red", err=True)
         raise typer.Exit(code=2)
+    if burn_subs and kind != "video":
+        typer.secho("--burn-subs only applies to --type video.", fg="red", err=True)
+        raise typer.Exit(code=2)
+    if burn_subs and lossless:
+        typer.secho("--burn-subs re-encodes the video; it can't be combined with --lossless.",
+                    fg="red", err=True)
+        raise typer.Exit(code=2)
     template = (template or "").strip() or c.settings.get("clip_template") or None
     if template and not c.remote:
         template = resolve_template(template)  # an earlier default reads as today's
     if c.remote:
         if kind == "video" and video.suffix.lower() in AUDIO_EXTS:
             kind = "audio"  # as the server (and local mode) do, before picking lossless
+            burn_subs = False
         _run_server(c, "clip.create", {
             "query": query, "path": str(video), "start": start, "end": end,
             "match_index": index, "track": track, "cue_text": cue_text, "kind": kind,
@@ -1144,6 +1159,7 @@ def clip(
             "audio_format": audio_format, "before": before, "after": after,
             "audio_tracks": audio_track, "backend": backend, "chapters": chapters,
             "remux_first": remux_first, "embed_subs": embed_subs,
+            "burn_subs": burn_subs,
             "split_channels": split_channels, "split_format": split_format,
             "split_groups": split_groups, "channel_subset": channel_subset,
             "include_lfe": include_lfe, "template": template, "default_sub_track": default_sub_track,
@@ -1159,6 +1175,9 @@ def clip(
     if video.suffix.lower() == ".epub" and is_media_overlay_epub(video):
         if split_channels:
             typer.secho("--split-channels doesn't apply to an EPUB audiobook.", fg="red", err=True)
+            raise typer.Exit(code=2)
+        if burn_subs:
+            typer.secho("--burn-subs doesn't apply to an EPUB audiobook.", fg="red", err=True)
             raise typer.Exit(code=2)
         if kind == "gif":
             typer.secho("Can't cut a gif from an EPUB audiobook.", fg="red", err=True)
@@ -1183,6 +1202,7 @@ def clip(
     # audio clip instead of asking ffmpeg to map a video that isn't there.
     if kind == "video" and video.suffix.lower() in AUDIO_EXTS:
         kind = "audio"
+        burn_subs = False
         typer.secho(f"{video.name} is audio-only — cutting an audio clip.", fg="yellow")
     # Default cut mode mirrors the web app: re-encode video for a frame-exact clip
     # (a lossless copy can only start on a keyframe → runs long on long-GOP
@@ -1272,6 +1292,7 @@ def clip(
     )
 
     resolved: Optional[ResolvedSubtitles] = None
+    cues: list = []
     if start is not None:
         # An explicit range, like the web app's Start/End selection: no search.
         clip_end = end if end is not None else _probe_duration(video)
@@ -1286,6 +1307,8 @@ def clip(
         # Embedding subtitles still wants the resolved cues when a file exists.
         if embed_subs and kind == "video" and subs is not None:
             resolved = _resolve(subs, video, track, langs)
+        if burn_subs:
+            cues, _ = _local_sources(subs, video, track, langs or c.settings.get("sub_langs"))
     else:
         # The same lines search.item lists (machine ones too), so --index counts alike.
         cues, resolved = _local_sources(subs, video, track, langs or c.settings.get("sub_langs"))
@@ -1314,6 +1337,10 @@ def clip(
         chosen_texts = [m.text for m in chosen]
         ranges = [compute_range(m, before=before, after=after) for m in chosen]
 
+    if burn_subs and not cues:
+        typer.secho("There are no subtitles to burn in.", fg="red", err=True)
+        raise typer.Exit(code=1)
+
     if out is not None and len(ranges) > 1:
         typer.secho("--out can't be used when clipping multiple matches.", fg="red", err=True)
         raise typer.Exit(code=2)
@@ -1327,6 +1354,8 @@ def clip(
         mode = "lossless copy (mkvmerge, remux-first)" if do_remux else "lossless copy (mkvmerge)"
     else:
         mode = "lossless copy (ffmpeg)" if is_copy else "re-encode"
+        if burn_subs:
+            mode += ", subtitles burned in"
 
     if chosen:
         typer.echo(f"Will clip {len(chosen)} match(es) ({kind}, {mode}):")
@@ -1415,6 +1444,7 @@ def clip(
             audio_codec=(audio_format if fullmix else None),
             video_encoder="h264_vaapi" if hw_reencode else "libx264",
             vaapi_device=vaapi_device if hw_reencode else None,
+            burn_cues=cues if burn_subs else None,
         )]
 
     single = len(ranges) == 1
@@ -1604,7 +1634,7 @@ def _client_clip_batch(c: Context, v: dict) -> Any:
     shared = {p.name: v.get(p.name) for p in reg._CLIP_OPTIONS}
     # The web app's batch bars default to a lossless copy (Exact unchecked).
     if shared.get("lossless") is None:
-        shared["lossless"] = True
+        shared["lossless"] = not shared.get("burn_subs")  # burning always re-encodes
     shared["template"] = shared.get("template") or c.settings.get("clip_template")
     cmd = reg.BY_ID["clip.create"]
     jobs = []

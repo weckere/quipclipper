@@ -4,6 +4,7 @@
 { lib
 , python3Packages
 , ffmpeg
+, makeFontsConf
 , mkvtoolnix-cli
 , yt-dlp
 , quipclipper
@@ -44,6 +45,9 @@ python3Packages.buildPythonApplication {
 
   makeWrapperArgs = [
     "--prefix" "PATH" ":" (lib.makeBinPath [ ffmpeg mkvtoolnix-cli yt-dlp ])
+    # A font for burned-in subtitles, also on a system with none: the system's own fonts,
+    # plus DejaVu (makeFontsConf adds it).
+    "--set-default" "FONTCONFIG_FILE" "${makeFontsConf { fontDirectories = [ ]; }}"
     # Check for updates (M24): the update steps for a Nix install; the NixOS module sets
     # QC_INSTALL=nixos (and the commit) itself.
     "--set-default" "QC_INSTALL" "nix"

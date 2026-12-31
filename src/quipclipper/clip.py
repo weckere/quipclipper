@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import functools
 import json
+import re
 import shutil
 import subprocess
 import tempfile
@@ -291,6 +292,94 @@ def render_clip_srt(cues: list[Cue], *, window_start: float, window_end: float) 
     return "\n".join(blocks)
 
 
+# --- burned-in subtitles ------------------------------------------------------
+
+# One plain style for every source (docs/DESIGN_NOTES.md, section 8): white with a black
+# outline at the bottom centre. "sans-serif" is whatever font the system has for it, with its
+# fallbacks for other scripts.
+_BURN_STYLE = ("Style: Default,sans-serif,{size},&H00FFFFFF,&H00FFFFFF,&H00000000,&H80000000,"
+               "0,0,0,0,100,100,0,0,1,{outline},{shadow},2,{side},{side},{bottom},1")
+# The frame assumed when the source can't be probed.
+_BURN_FRAME = (1920, 1080)
+
+
+def _ass_timestamp(seconds: float) -> str:
+    cs = round(max(0.0, seconds) * 100)
+    return f"{cs // 360_000}:{cs // 6000 % 60:02d}:{cs // 100 % 60:02d}.{cs % 100:02d}"
+
+
+def _ass_text(text: str) -> str:
+    """Plain text for an ASS event. A backslash would start an escape, so a word joiner
+    (which draws nothing) follows it; a brace would open an override block, so it is escaped."""
+    text = text.replace("\\", "\\\u2060").replace("{", "\\{")
+    return "\\N".join(text.splitlines())
+
+
+def render_clip_ass(cues: list[Cue], *, window_start: float, window_end: float,
+                    frame: tuple[int, int] = _BURN_FRAME) -> str | None:
+    """The ASS file that burns ``cues`` into a clip of the window: the lines overlapping
+    it, shifted so the clip starts at 0, or None when there are none.
+
+    ``frame`` is the picture as it is shown (width, height). The text is sized to it, and by
+    its width in a picture taller than 4:3, so a phone video's lines aren't huge."""
+    events: list[str] = []
+    seen = set()
+    for c in cues:
+        if c.end <= window_start or c.start >= window_end or not c.text.strip():
+            continue
+        start = _ass_timestamp(max(c.start, window_start) - window_start)
+        end = _ass_timestamp(min(c.end, window_end) - window_start)
+        line = f"Dialogue: 0,{start},{end},Default,,0,0,0,,{_ass_text(c.text)}"
+        if line not in seen:  # ASS files stack copies of a line for glow and shadow
+            seen.add(line)
+            events.append(line)
+    if not events:
+        return None
+    w, h = frame
+    unit = min(h, 0.75 * w) / 1080
+    style = _BURN_STYLE.format(
+        size=round(62 * unit, 1), outline=round(3 * unit, 2), shadow=round(1 * unit, 2),
+        side=round(0.05 * w), bottom=round(0.05 * h))
+    return "\n".join([
+        "[Script Info]", "ScriptType: v4.00+", f"PlayResX: {w}", f"PlayResY: {h}",
+        "WrapStyle: 0", "ScaledBorderAndShadow: yes", "",
+        "[V4+ Styles]",
+        "Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, "
+        "BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, "
+        "BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding",
+        style, "",
+        "[Events]",
+        "Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text",
+        *events, ""])
+
+
+def _shown_frame(source: str | Path) -> tuple[int, int]:
+    """The size of the first video stream as it is shown: pixel shape and rotation applied."""
+    streams = _probe_streams(
+        source, "v:0", fields="width,height,sample_aspect_ratio:stream_side_data=rotation")
+    try:
+        info = streams[0]
+        w, h = int(info["width"]), int(info["height"])
+        num, _, den = info.get("sample_aspect_ratio", "1:1").partition(":")
+        if int(num) > 0 and int(den) > 0:
+            w = round(w * int(num) / int(den))
+        turn = next((d["rotation"] for d in info.get("side_data_list", ()) if "rotation" in d), 0)
+    except (IndexError, KeyError, ValueError, TypeError):
+        return _BURN_FRAME
+    if w <= 0 or h <= 0:
+        return _BURN_FRAME
+    return (h, w) if round(turn) % 180 else (w, h)
+
+
+def _ass_filter(path: str | Path, frame: tuple[int, int]) -> str:
+    """The filter that draws the ASS file ``path``. ``original_size`` is the shown picture's,
+    so the letters keep their shape on a video with non-square pixels (a DVD)."""
+    # Quoted twice: once as an option's value, once in the filtergraph.
+    value = re.sub(r"([\\':])", r"\\\1", str(path))
+    value = re.sub(r"([\\'\[\],;])", r"\\\1", value)
+    return f"ass=filename={value}:original_size={frame[0]}x{frame[1]}"
+
+
 # --- channel grouping --------------------------------------------------------
 
 
@@ -441,8 +530,13 @@ def _ffmpeg_args(
     vaapi_device: str | None = None,
     aux_audio: str | None = None,
     audio_rates: list[int] | None = None,
+    burn_filter: str | None = None,
 ) -> list[str]:
     """The ffmpeg command for one cut.
+
+    ``burn_filter`` (:func:`_ass_filter`) draws subtitles into a re-encoded video. Its
+    times count from ``rng.start``: with ``-ss`` before ``-i`` a decoded frame at the
+    start of the cut has time 0.
 
     ``audio_rates`` (the sample rates of the audio streams the clip keeps, in output
     order) makes a re-encoded cut sample-exact: the audio is decoded from the anchor
@@ -542,9 +636,12 @@ def _ffmpeg_args(
         # the GPU, and encode there. cut_clip retries on libx264 if this fails.
         dev = ["-vaapi_device", vaapi_device] if vaapi_device else []
         return (head + dev + inputs + dur + maps
-                + ["-vf", "format=nv12,hwupload", "-c:v", "h264_vaapi", "-qp", "24",
+                + ["-vf", ",".join(filter(None, [burn_filter, "format=nv12,hwupload"])),
+                   "-c:v", "h264_vaapi", "-qp", "24",
                    "-c:a", "aac", "-movflags", "+faststart", out_arg])
-    return head + inputs + dur + maps + ["-c:v", "libx264", "-c:a", "aac", "-movflags", "+faststart", out_arg]
+    burn = ["-vf", burn_filter] if burn_filter else []
+    return (head + inputs + dur + maps + burn
+            + ["-c:v", "libx264", "-c:a", "aac", "-movflags", "+faststart", out_arg])
 
 
 def cut_clip(
@@ -563,6 +660,7 @@ def cut_clip(
     video_encoder: str = "libx264",
     vaapi_device: str | None = None,
     aux_audio: str | None = None,
+    burn_cues: list[Cue] | None = None,
 ) -> Path:
     """Cut `source` between `rng.start` and `rng.end` into the chosen `kind`.
 
@@ -571,6 +669,10 @@ def cut_clip(
     (by a:N index) to keep; None keeps them all. `embed_cues`, when given for a
     lossless video clip, are rendered to a clip-aligned SRT and muxed in (in
     addition to any embedded subtitle tracks the source already has).
+
+    `burn_cues` (a re-encoded video clip only) are drawn into the picture, at their times
+    in the source: those inside the cut, in one plain style (:func:`render_clip_ass`).
+    Everything else about the clip is as without them. Needs an ffmpeg with libass.
 
     `audio_codec` (``"wav"`` or ``"flac"``, audio kind only) overrides copy/encode
     mode with a **full-mix lossless re-encode**: one audio stream is decoded and
@@ -591,6 +693,8 @@ def cut_clip(
         raise ValueError(f"kind must be audio, video, or gif, got {kind!r}")
     if audio_codec is not None and audio_codec not in FULLMIX_AUDIO:
         raise ValueError(f"audio_codec must be one of {sorted(FULLMIX_AUDIO)}, got {audio_codec!r}")
+    if burn_cues is not None and (kind != "video" or lossless):
+        raise ValueError("burn_cues needs a re-encoded video clip (kind='video', lossless=False)")
     if shutil.which("ffmpeg") is None:
         raise RuntimeError("ffmpeg not found on PATH. Install ffmpeg to cut clips.")
     if is_url:
@@ -648,6 +752,18 @@ def cut_clip(
             and (not lossless or audio_codec is not None)):
         audio_rates = _kept_audio_rates(source, kind, audio_indices, audio_codec)
 
+    burn_file: Path | None = None
+    burn_filter = None
+    if burn_cues:
+        frame = _shown_frame(source)
+        ass = render_clip_ass(burn_cues, window_start=rng.start, window_end=rng.end, frame=frame)
+        if ass is not None:
+            with tempfile.NamedTemporaryFile("w", suffix=".ass", delete=False,
+                                             encoding="utf-8") as tmp:
+                tmp.write(ass)
+            burn_file = Path(tmp.name)
+            burn_filter = _ass_filter(burn_file, frame)
+
     def build(enc: str, dev: str | None) -> list[str]:
         return _ffmpeg_args(
             source=source, rng=rng, kind=kind, out=out, lossless=lossless, fps=fps,
@@ -655,7 +771,7 @@ def cut_clip(
             audio_codec=audio_codec,
             default_sub_index=default_sub_track, sub_count=sub_count,
             video_encoder=enc, vaapi_device=dev, aux_audio=aux_audio,
-            audio_rates=audio_rates,
+            audio_rates=audio_rates, burn_filter=burn_filter,
         )
     try:
         try:
@@ -673,10 +789,15 @@ def cut_clip(
         except subprocess.TimeoutExpired as exc:
             raise RuntimeError(f"ffmpeg timed out cutting the clip after {_CUT_TIMEOUT}s.") from exc
         if proc.returncode != 0:
+            if burn_filter and "No such filter: 'ass'" in proc.stderr:
+                raise RuntimeError("This ffmpeg can't burn subtitles in: it was built without "
+                                   "libass. Install one that has it (`ffmpeg -filters` lists "
+                                   "`ass`).")
             raise RuntimeError(f"ffmpeg failed:\n{proc.stderr.strip()}")
     finally:
-        if embed_subs is not None:
-            embed_subs.unlink(missing_ok=True)
+        for tmp_file in (embed_subs, burn_file):
+            if tmp_file is not None:
+                tmp_file.unlink(missing_ok=True)
     return out
 
 

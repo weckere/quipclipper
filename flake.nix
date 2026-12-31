@@ -44,6 +44,9 @@
                 pkgs.ffmpeg
                 pkgs.mkvtoolnix-cli
               ])
+              # A font for burned-in subtitles (as nix/quipclipper-web.nix).
+              "--set-default" "FONTCONFIG_FILE"
+              "${pkgs.makeFontsConf { fontDirectories = [ ]; }}"
               # update.check's steps for this kind of install (M24).
               "--set-default" "QC_INSTALL" "nix"
             ];

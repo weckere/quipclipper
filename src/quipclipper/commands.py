@@ -112,6 +112,9 @@ _CLIP_OPTIONS = (
           where=BODY, default=False),
     Param("embed_subs", "bool", "Mux the subtitle file into video clips.", where=BODY,
           default=True),
+    Param("burn_subs", "bool", "Burn the subtitles into the picture of a video clip, so they "
+          "show everywhere: the lines search reads (--track picks others). Always re-encodes.",
+          where=BODY, default=False),
     Param("split_channels", "bool", "Split a surround track into per-group files.",
           where=BODY, default=False),
     Param("split_format", "str", "Format for --split-channels.", where=BODY, default="wav",

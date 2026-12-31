@@ -438,6 +438,9 @@ class ClipRequest(BaseModel):
     chapters: bool = True
     remux_first: bool = False
     embed_subs: bool = True
+    # Burn the subtitle lines (those of `track`, as search reads them) into the picture of
+    # a video clip. Always a re-encode: `lossless` left out counts as false.
+    burn_subs: bool = False
     # Channel split
     split_channels: bool = False
     split_format: str = Field("wav", pattern="^(wav|flac|original)$")
@@ -4453,6 +4456,7 @@ def create_app(settings: Settings | None = None,
                 raise HTTPException(status_code=404, detail=str(exc))
             req.kind = "audio"
             req.embed_subs = False
+            req.burn_subs = False
         else:
             video = _resolve_any(req.path)
         # If anything fails before the job is submitted, the extracted EPUB
@@ -4472,6 +4476,7 @@ def create_app(settings: Settings | None = None,
                 if req.kind == "video" and video.suffix.lower() in AUDIO_EXTS:
                     req.kind = "audio"
                     req.embed_subs = False
+                    req.burn_subs = False
 
             # Determine the clip range: explicit start (with optional end) or
             # search-based. Omitting end with start set means "to the end of the
@@ -4522,6 +4527,14 @@ def create_app(settings: Settings | None = None,
             # Validation
             if req.split_channels and req.kind != "audio":
                 raise HTTPException(status_code=400, detail="split_channels only applies to audio.")
+            if req.burn_subs:
+                if req.kind != "video":
+                    raise HTTPException(status_code=400,
+                                        detail="burn_subs only applies to video clips.")
+                if req.lossless and "lossless" in req.model_fields_set:
+                    raise HTTPException(status_code=400, detail=(
+                        "burn_subs re-encodes the video: send lossless false, or leave it out."))
+                req.lossless = False
             if chan_subset and isinstance(video, Path) and video.is_file():
                 # Refuse a channel the stream doesn't have now, not as a failed job later.
                 aidx = req.audio_tracks[0] if req.audio_tracks else 0
@@ -4662,6 +4675,7 @@ def create_app(settings: Settings | None = None,
             _channel = chan_subset
             _audio_codec = req.audio_format if fullmix else None
             _default_sub_track = req.default_sub_track
+            _burn_subs = req.burn_subs
             _out_path = out_path
             _epub_temp = epub_temp  # transient extracted EPUB audio, deleted post-cut
             _aux_audio = yt_aux  # separate audio URL of a DASH pair (YouTube)
@@ -4693,6 +4707,7 @@ def create_app(settings: Settings | None = None,
                          "end": round(line_end - rng.start, 3)},
                 "cue": cue_text or None,
                 "lossless": req.lossless, "audio_format": req.audio_format,
+                **({"burned_subs": True} if req.burn_subs else {}),
                 "jellyfin": clipmeta.jellyfin_fields(jf_entry),
                 **(meta_extra or {}),
             }
@@ -4711,6 +4726,17 @@ def create_app(settings: Settings | None = None,
                     _meta["cues"] = clipmeta.window_cues(cues, _rng.start, _rng.end)
                     _meta["cues_source"] = source
 
+            def _lines_to_burn() -> list:
+                """The lines of `_add_cues`, but the cut fails without any: a clip that was
+                asked to show its subtitles must not come out bare."""
+                try:
+                    cues, _source = _cue_lines(*_cue_args)
+                except (KeyError, ValueError, FileNotFoundError, RuntimeError) as exc:
+                    raise RuntimeError(f"No subtitles to burn in: {exc}") from exc
+                if not cues:
+                    raise RuntimeError("There are no subtitles to burn in.")
+                return cues
+
             def do_cut(job) -> list[Path]:
                 # Listed (and so seen by a `since` poll) only once the clip and its
                 # sidecar are both there; stamped then, so it's newer than any cursor.
@@ -4726,6 +4752,7 @@ def create_app(settings: Settings | None = None,
 
             def _cut(_job) -> list[Path]:
                 try:
+                    burn_cues = _lines_to_burn() if _burn_subs else None
                     if _split_channels:
                         return split_audio_channels(
                             _video, _rng,
@@ -4764,7 +4791,7 @@ def create_app(settings: Settings | None = None,
                         audio_codec=_audio_codec, default_sub_track=_default_sub_track,
                         video_encoder="h264_vaapi" if _hw_encode else "libx264",
                         vaapi_device=_VAAPI_DEVICE if _hw_encode else None,
-                        aux_audio=aux,
+                        aux_audio=aux, burn_cues=burn_cues,
                     )]
                 finally:
                     if _epub_temp is not None:

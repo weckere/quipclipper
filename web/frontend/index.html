@@ -239,6 +239,7 @@
           <label class="checkbox-label" title="Export each channel group (front, center, surround, LFE) as its own audio file. Needs Audio only."><input id="search-batch-split" class="switch" type="checkbox" /> Split channels</label>
           <span id="search-chan-groups" class="chan-groups" hidden></span>
           <label class="checkbox-label" title="Re-encode video to H.264 so each clip is frame-exact (video only)."><input id="search-batch-exact" class="switch" type="checkbox" checked /> Exact (re-encode)</label>
+          <label class="checkbox-label" title="Draw the subtitle lines into the picture, so they show in any player and anywhere you post the clip. Always re-encodes the video (Exact)."><input id="search-batch-burn" class="switch" type="checkbox" /> Burn in subtitles</label>
           <label>Format
             <select id="search-batch-format" title="Passthrough keeps the source's own streams (no re-encode); FLAC and WAV are lossless audio">
               <option value="lossless" selected>Passthrough</option>
@@ -315,6 +316,7 @@
           <label class="checkbox-label" title="Export each channel group (front, center, surround, LFE) as its own audio file. Needs Audio only."><input id="bm-batch-split" class="switch" type="checkbox" /> Split channels</label>
           <span id="bm-chan-groups" class="chan-groups" hidden></span>
           <label class="checkbox-label" title="Re-encode video to H.264 so each clip is frame-exact (only applies when exporting video, i.e. with Audio only off). Audio is always cut frame-exact."><input id="bm-batch-exact" class="switch" type="checkbox" checked /> Exact (re-encode)</label>
+          <label class="checkbox-label" title="Draw the subtitle lines into the picture, so they show in any player and anywhere you post the clip. Always re-encodes the video (Exact)."><input id="bm-batch-burn" class="switch" type="checkbox" /> Burn in subtitles</label>
           <label>Format
             <select id="bm-batch-format" title="Passthrough keeps the source's own streams (no re-encode); FLAC and WAV are lossless audio">
               <option value="lossless" selected>Passthrough</option>
@@ -583,6 +585,7 @@
               </div>
               <label class="segmented video-only-opt" title="Cut video with its audio, or the audio only"><input id="clip-audio-only" type="checkbox" aria-label="Audio only" /><span class="seg seg-off">Video</span><span class="seg seg-on">Audio only</span></label>
               <label class="checkbox-label video-only-opt" title="Re-encode video to H.264 so the clip is frame-exact. Uncheck for a lossless (stream-copy) video clip — but that can only start on a keyframe, so on long-GOP sources it begins several seconds before the line. Audio is always cut frame-exact."><input id="clip-exact" class="switch" type="checkbox" checked /> Exact (re-encode)</label>
+              <label class="checkbox-label video-only-opt" title="Draw the subtitle lines into the picture, so they show in any player and anywhere you post the clip. Always re-encodes the video (Exact)."><input id="clip-burn" class="switch" type="checkbox" /> Burn in subtitles</label>
               <label class="clip-format-label">Format
                 <select id="clip-format" title="Passthrough keeps the source's own streams (no re-encode); FLAC and WAV are lossless audio">
                   <option value="lossless" selected>Passthrough</option>

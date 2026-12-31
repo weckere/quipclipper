@@ -266,6 +266,28 @@ track and the muxed sidecar from a test clip and confirming identical timing.
 **With mkvmerge** the problem disappears: a sidecar added as an extra input is
 trimmed and time-shifted natively by `--split`, so QuipClipper just passes the file.
 
+**Burned-in subtitles** (`burn_subs`, `--burn-subs`) are opt-in, since they need a
+re-encode. The clip is the one the frame-exact re-encode makes (same H.264 settings, VAAPI
+when present, AAC audio, MP4, same priority) with one filter added in front of the encoder.
+The audio is not copied: copied packets would start up to a frame off the picture, and MP4
+can't hold every source codec.
+
+- *Which lines.* The ones search reads, machine lines included, which are also the clip's
+  `cues`: whatever line someone found and clipped is the line they see. A source with no
+  subtitles fails the job rather than giving a bare clip. A line is never found in an image
+  track (PGS, VobSub), so those are not supported; they would need an overlay instead.
+- *Timing.* As with the muxed SRT, the cues already parsed are written out shifted to the
+  requested start (`render_clip_ass`). With `-ss` before `-i` the decoded frames count from
+  there too. The `subtitles` filter reading the source itself would need the unshifted
+  clock, and reads the whole file.
+- *Style.* One plain style for every source. Keeping an ASS track's own styles would need
+  the raw track (the cache holds parsed text only) and its attached fonts.
+- *Shape.* The text is sized to the picture as shown: pixel shape goes to the filter's
+  `original_size`, and a picture taller than 4:3 is measured by its width.
+- *Fonts.* libass draws nothing at all, without an error, when the system has no font. The
+  Nix packages therefore set `FONTCONFIG_FILE` to the system's fonts plus DejaVu; in the
+  Docker image Debian's fontconfig depends on DejaVu.
+
 ---
 
 ## 9. The mkvmerge backend

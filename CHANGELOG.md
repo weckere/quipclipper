@@ -11,6 +11,15 @@ Every commit on `dev` that changes behaviour adds a line under **Unreleased**;
 
 ## [Unreleased]
 
+### Clips (M20)
+
+- **Burn the subtitles into a video clip.** **Burn in subtitles** beside Exact in the clip
+  options (the workspace, and the search and bookmark batches), `--burn-subs` on the clip
+  commands and `burn_subs` in `POST /api/clip` draw the lines into the picture, so they show
+  in any player and wherever the clip is posted. They are the lines your match was found in,
+  or the track you picked, in one plain style. Off by default, since it re-encodes; a
+  lossless clip stays a stream copy.
+
 ### Machine transcription (M21)
 
 - **A transcription carries on after a server restart.** The transcriptions running or

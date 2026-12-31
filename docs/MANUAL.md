@@ -270,7 +270,7 @@ Matches under 60 are left out (`--min-score` in the CLI, `min_score` in the API)
 - Tick lines (or **Select all**) to act on several: **Bookmark selected**, **Clip
   selected**, and the **Send to LeadStinger** toggle beside it. **Options** opens the
   batch options: Video / Audio only, Split channels (pick the channel groups), Exact,
-  Format and the Name template.
+  Burn in subtitles, Format and the Name template.
 
 ### The workspace
 
@@ -383,7 +383,9 @@ Opening a file opens its workspace.
   hover or focus it for what it does; one click cuts and sends). Under
   it: **Before** / **After** padding in seconds (it changes the preview, the bookmark and
   the clip), **Video | Audio only**, **Exact (re-encode)** for a frame-exact video clip
-  (off: a lossless copy that starts on a keyframe), **Format** for audio (Passthrough,
+  (off: a lossless copy that starts on a keyframe), **Burn in subtitles** to draw the lines
+  into the picture (it keeps Exact on; see [Burned-in subtitles](#burned-in-subtitles)),
+  **Format** for audio (Passthrough,
   FLAC, WAV), and **Name**, the clip's path template (**Tokens** lists what it can use).
 - **On a phone** the player comes first, then the script, with the Selection panel
   pinned to the bottom of the screen and its options behind **Options**.
@@ -738,6 +740,7 @@ quipclipper clip QUERY --video FILE [OPTIONS]
 | Option | Default | Description |
 |---|---|---|
 | `--embed-subs / --no-embed-subs` | embed | Mux the search subtitle into video clips; embedded video subtitle tracks are always kept. |
+| `--burn-subs / --no-burn-subs` | off | Burn the subtitles into the picture of a video clip (see [Burned-in subtitles](#burned-in-subtitles)). Re-encodes, so not with `--lossless`. |
 
 **Choosing matches** (see [Searching and the picker](#searching-and-the-picker))
 
@@ -931,6 +934,27 @@ with the cut. Disable with `--no-embed-subs`.
 - With the **ffmpeg** backend, QuipClipper renders a clip-aligned SRT from the parsed
   cues and muxes it (ffmpeg's own text-subtitle seeking is unreliable, so QuipClipper
   does the trimming itself).
+
+#### Burned-in subtitles
+
+A subtitle track only shows where the player supports it and someone turns it on.
+**`--burn-subs`** (in the web app: **Burn in subtitles**, beside **Exact**) draws the lines
+into the picture instead, so they show everywhere the clip is played or posted:
+
+```bash
+quipclipper clip "make it so" -v episode.mkv --burn-subs
+```
+
+- The lines are those search reads for the file: the subtitles your match was found in, or
+  the ones you pick with `--track` or `--subs` (the web app: **Subtitles**), with machine
+  transcript lines where the subtitles have none.
+- They are drawn in one plain style (white, black outline, bottom centre). The styles,
+  positions and fonts of an ASS file aren't kept. Image subtitles (PGS, VobSub) can't be
+  burned in.
+- It is always a re-encode: the clip is the frame-exact H.264 MP4 that **Exact** makes, with
+  the text added, and can't be combined with `--lossless`.
+- It needs an ffmpeg built with libass (Debian's and the Nix packages' are) and a font for
+  the subtitles' script; a character no installed font has comes out as an empty box.
 
 ### Searching and the picker
 

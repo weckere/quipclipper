@@ -1486,7 +1486,7 @@ sidecars existed get one from `POST /api/clips/backfill` (`clips.backfill`), mar
 | `cues_source` | Which subtitles `cues` came from: see [Subtitle cues](#subtitle-cues). Present exactly when `cues` is. |
 | `codec`, `channels`, `sample_rate`, `video_codec`, `duration` | From ffprobe after the cut (the first audio stream). |
 | `jellyfin` | `{id, type, show, season, episode, title, year}` when Jellyfin knows the source, else `null`. |
-| `lossless`, `audio_format`, `set`, `split`, `size` | The cut's options, the LeadStinger set a sent line went to, whether a channel split wrote it, its size in bytes. |
+| `lossless`, `audio_format`, `burned_subs`, `set`, `split`, `size` | The cut's options (`burned_subs` only as `true`, on a clip with its subtitles in the picture), the LeadStinger set a sent line went to, whether a channel split wrote it, its size in bytes. |
 | `name`, `items` | Sets only: the set's name and its tiles (`title`, `notes`, `source`, `line`, `padding`, `trim_start`, `trim_end`, and `cues` + `cues_source` when the tile has subtitles). |
 | `parsed` | Backfill only: `{season, episode, year}` read from the names. |
 
@@ -1610,6 +1610,7 @@ CLI).
 | `backend` | `"auto"` | `auto`\|`ffmpeg`\|`mkvmerge`. |
 | `remux_first` | `false` | Remux a non-MKV source to a temp MKV first (mkvmerge backend). |
 | `embed_subs` | `true` | Mux the sidecar subtitle into a lossless video clip. |
+| `burn_subs` | `false` | Burn the subtitles into the picture of a video clip: the lines search reads for the file (`track` picks others), as in the clip's [`cues`](#subtitle-cues). Always re-encodes: `lossless` left out counts as `false`, and `lossless: true` or another `kind` is 400. An audio-only source is cut as audio without them. The job fails when the source has no subtitles. |
 | `default_sub_track` | — | Subtitle track (s:N) to mark as the default in the saved video clip. |
 | `chapters` | `true` | Keep chapters (mkvmerge). |
 | `template` | default | Output-name template; default `{source}/{timestamp}_{cue}_{folder}`. Tokens, and which come from Jellyfin: [docs/CLI.md](CLI.md#settings). |
