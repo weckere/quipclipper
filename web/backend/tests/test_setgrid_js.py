@@ -334,3 +334,36 @@ def test_where_playback_is_in_a_loop():
         ["playPos", 0, 5, [1, 2]],       # exactly round
         ["playPos", 1.5, 1, [1, 2]],
     ]) == [0.75, 0.5, 1.5, 1.25, 1, 1.5]
+
+
+def _agree(cases: list) -> int:
+    """Both models make the same of each ``{manifest, ops}``; how many operations applied."""
+    applied = 0
+    for case, js in zip(cases, _node(cases, {"moves": [], "after": []})["out"], strict=True):
+        py = _python(case["manifest"], case["ops"])
+        assert json.loads(json.dumps(py)) == js, case
+        applied += sum("manifest" in step for step in py)
+    return applied
+
+
+@needs_frontend
+@needs_node
+def test_both_edit_markers_alike():
+    rng = random.Random(281)
+    cases = []
+    for _ in range(60):
+        tile = {"file": "media/a.flac", "title": "T", "kept": {"x": 1}}
+        if rng.random() < 0.6:
+            tile["markers"] = [{"name": f"Marker {k + 2}", "at": k * 0.7, "kept": k}
+                               for k in range(rng.randint(1, 3))]
+        ops = []
+        for _ in range(8):
+            op = {"op": "marker", "tile": 0, "do": rng.choice(["add", "add", "set", "set", "remove"])}
+            if op["do"] != "add":
+                op["marker"] = rng.randint(-1, 4)
+            if op["do"] != "remove":
+                op["at"] = rng.choice([0, 0.7, "1.25", 3.0004, -1, "x", None])
+                op["name"] = rng.choice([None, "", "Solo", " solo ", "marker 2", "É", "a\nb"])
+            ops.append(op)
+        cases.append({"manifest": {"sets": [{"name": "S", "tiles": [tile]}]}, "ops": ops})
+    assert _agree(cases) > 150

@@ -310,6 +310,62 @@
     if (field === "trim_start") trimVamp(tile);
   }
 
+  /** A copy of the tile's list of objects `key`; an edit of one that isn't is refused. */
+  function listed(tile, key, what) {
+    const items = tile[key];
+    if (items == null) return [];
+    if (!Array.isArray(items) || !items.every((x) => x && typeof x === "object" && !Array.isArray(x))) {
+      throw new EditError(`the tile's ${key} can't be read, so its ${what}s can't be edited here`);
+    }
+    return items.slice();
+  }
+
+  function nth(items, n, what) {
+    if (!Number.isInteger(n) || n < 0 || n >= items.length) {
+      throw new EditError(`there is no ${what} ${JSON.stringify(n)} (the tile has ${items.length})`);
+    }
+    return n;
+  }
+
+  const lower = (s) => String(s ?? "").replace(/[A-Z]/g, (c) => c.toLowerCase());
+
+  /** A marker's name: some text no other marker of the tile has (LeadStinger finds a
+   *  marker by its name, whatever its case). */
+  function markerName(value, others) {
+    const name = [...String(value).replace(/\n/g, " ").trim()].slice(0, 200).join("").trim();
+    if (!name) throw new EditError("a marker's name can't be empty");
+    if (others.some((m) => lower(m.name) === lower(name))) throw new EditError(`the tile has a marker “${name}” already`);
+    return name;
+  }
+
+  /** Add, change or remove one of the tile's markers, kept in time order. */
+  function editMarker(tile, op) {
+    const markers = listed(tile, "markers", "marker");
+    if (op.do === "add") {
+      let { name } = op;
+      if (name == null || name === "") {
+        const taken = new Set(markers.map((m) => lower(m.name)));
+        let n = markers.length + 1;
+        while (taken.has(`marker ${n}`)) n++;
+        name = `Marker ${n}`;
+      }
+      markers.push({ name: markerName(name, markers), at: num(op.at, 0, 1e7, "at") });
+    } else if (op.do === "set" || op.do === "remove") {
+      const n = nth(markers, op.marker, "marker");
+      const [was] = markers.splice(n, 1);
+      if (op.do === "set") {
+        if (op.name == null && op.at == null) throw new EditError("a marker is changed by its at or its name");
+        const now = { ...was };
+        if (op.name != null) now.name = markerName(op.name, markers);
+        if (op.at != null) now.at = num(op.at, 0, 1e7, "at");
+        markers.splice(n, 0, now);
+      }
+    } else throw new EditError(`a marker is added, set or removed, not ${JSON.stringify(op.do)}`);
+    const when = (m) => (isNum(m.at) ? m.at : Infinity);
+    markers.sort((a, b) => (when(a) === when(b) ? 0 : when(a) - when(b)));
+    if (markers.length) tile.markers = markers; else delete tile.markers;
+  }
+
   const clone = (v) => JSON.parse(JSON.stringify(v));
 
   function index(v, name) {
@@ -334,7 +390,7 @@
   }
 
   /** `manifest` with one operation applied (a new copy). The operations are the CLI's
-   *  (setedit.py apply): move, blank, unblank, remove, set, add, file, name. */
+   *  (setedit.py apply): move, blank, unblank, remove, set, marker, add, file, name. */
   function apply(manifest, op) {
     const m = clone(manifest);
     const s = setOf(m);
@@ -375,6 +431,9 @@
       }
       case "set":
         setField(s.tiles[tileIndex(s, op.tile)], op.field, op.value);
+        break;
+      case "marker":
+        editMarker(s.tiles[tileIndex(s, op.tile)], op);
         break;
       case "add": {
         const n = s.tiles.length;

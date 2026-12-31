@@ -399,6 +399,7 @@
                 <div id="pad-trim-end" class="trim-handle end" role="slider" tabindex="0" aria-label="Trim end" title="Where the pad stops playing: drag, or arrows (Shift: bigger steps)"></div>
                 <div id="pad-vamp-start" class="trim-handle vamp" role="slider" tabindex="0" aria-label="Vamp start" title="Where the vamp starts: drag, or arrows (Shift: bigger steps)" hidden></div>
                 <div id="pad-vamp-end" class="trim-handle vamp" role="slider" tabindex="0" aria-label="Vamp end" title="Where the vamp ends and loops back: drag, or arrows (Shift: bigger steps)" hidden></div>
+                <div id="pad-wave-markers"></div>
                 <div id="pad-playhead" class="pad-playhead" hidden></div>
               </div>
               <div class="pad-grid">
@@ -428,6 +429,11 @@
                   <input id="pad-vamp-end-in" type="number" min="0" step="0.01" aria-label="Vamp end, in seconds" data-action="sets.edit" title="Where the vamp ends and loops back, in seconds into the clip" /> s
                   <button type="button" id="pad-play-on" class="btn ghost" data-action="sets.media" title="Let the vamp go: play on to the end, as the pad's next press does in LeadStinger" disabled>Play on</button>
                 </span>
+              </fieldset>
+              <fieldset class="pad-options pad-markers">
+                <legend>Markers</legend>
+                <ul id="pad-marker-list" class="pad-marker-list" aria-label="Markers"></ul>
+                <button type="button" id="pad-marker-add" class="btn ghost pad-edit" data-action="sets.edit" title="Add a named point to jump to: where the pad is playing now, or at its trim start">Add marker</button>
               </fieldset>
               <p class="muted set-help">Move: <button type="button" class="btn ghost pad-move" data-key="ArrowLeft" data-action="sets.edit" aria-label="Move left" title="Move the pad one slot left (Ctrl+←)">←</button><button type="button" class="btn ghost pad-move" data-key="ArrowUp" data-action="sets.edit" aria-label="Move up" title="Move the pad up a row (Ctrl+↑)">↑</button><button type="button" class="btn ghost pad-move" data-key="ArrowDown" data-action="sets.edit" aria-label="Move down" title="Move the pad down a row (Ctrl+↓)">↓</button><button type="button" class="btn ghost pad-move" data-key="ArrowRight" data-action="sets.edit" aria-label="Move right" title="Move the pad one slot right (Ctrl+→)">→</button></p>
               <p id="pad-targets" class="muted set-help"></p>

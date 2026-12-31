@@ -150,6 +150,10 @@ Every commit on `dev` that changes behaviour adds a line under **Unreleased**;
   on the waveform (drag or arrow keys) or by typing its times, and Play vamps until **Play on**
   lets it go. CLI: `sets.edit SET -o "set 0 vamp=1.5,3"` (or `off`). Moving a trim's start
   into a vamp now cuts the vamp there, where LeadStinger dropped it.
+- **The set editor edits a pad's markers**, the named points LeadStinger jumps to: add one where
+  the pad is playing, rename it, move it on the waveform (drag or arrow keys) or by typing its
+  time, play from it, remove it. CLI: `sets.edit SET -o "marker 0 add 1.5 Chorus"`,
+  `marker 0 set 1 at=2` (or `name=…`), `marker 0 remove 1`.
 
 ## [0.12.0] - 2026-12-11
 

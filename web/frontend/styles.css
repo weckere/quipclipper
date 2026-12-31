@@ -1478,6 +1478,17 @@ h3.set-label { margin-top: 0; }
 /* The vamp's handles are in the wave's upper third, where they stay clear of the trim's. */
 .trim-handle.vamp { bottom: auto; height: 28px; z-index: 1; }
 .trim-handle.vamp::before { background: var(--machine); }
+/* A marker's handle is in the lower third; its flag tells it from the vamp's. */
+.trim-handle.marker { top: auto; height: 26px; z-index: 1; }
+.trim-handle.marker::before { left: 11px; width: 2px; background: var(--playhead); }
+.trim-handle.marker::after { content: ""; position: absolute; left: 12px; bottom: 0; border: 5px solid transparent; border-left: 8px solid var(--playhead); border-right: 0; }
+.pad-markers { min-width: 0; }  /* a fieldset is else as wide as its inputs want: past a phone's edge */
+.pad-marker-list { list-style: none; margin: 0; padding: 0; width: 100%; display: flex; flex-direction: column; gap: 0.35rem; }
+.pad-marker-list:empty { display: none; }
+.pad-marker-list li { display: flex; align-items: center; gap: 0.35rem; }
+.pad-marker-list input[type="text"] { flex: 1 1 0; min-width: 0; }
+.pad-marker-list input[type="number"] { flex: none; width: 5.2rem; }
+.pad-marker-list .btn { flex: none; min-width: 2rem; min-height: 2rem; padding: 0.2rem 0.4rem; }
 .pad-vamp-times { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 0.4rem; font-size: 0.88rem; }
 .pad-vamp-times input { width: 5.5rem; }
 .pad-playhead { position: absolute; top: 0; bottom: 0; width: 2px; margin-left: -1px; background: var(--playhead); pointer-events: none; }

@@ -351,6 +351,69 @@ def set_field(tile: dict, field: str, value: Any) -> None:
         _trim_vamp(tile)
 
 
+def _listed(tile: dict, key: str, what: str) -> list[dict]:
+    """A copy of the tile's list of objects ``key``; an edit of one that isn't is refused."""
+    items = tile.get(key)
+    if items is None:
+        return []
+    if not isinstance(items, list) or not all(isinstance(x, dict) for x in items):
+        raise EditError(f"the tile's {key} can't be read, so its {what}s can't be edited here")
+    return list(items)
+
+
+def _nth(items: list, n, what: str) -> int:
+    if not isinstance(n, int) or isinstance(n, bool) or not 0 <= n < len(items):
+        raise EditError(f"there is no {what} {n!r} (the tile has {len(items)})")
+    return n
+
+
+_LOWER = str.maketrans("ABCDEFGHIJKLMNOPQRSTUVWXYZ", "abcdefghijklmnopqrstuvwxyz")
+
+
+def _marker_name(value: Any, others: list[dict]) -> str:
+    """A marker's name: some text no other marker of the tile has (LeadStinger finds a
+    marker by its name, whatever its case)."""
+    name = str(value).replace("\n", " ").strip()[:200].strip()
+    if not name:
+        raise EditError("a marker's name can't be empty")
+    if any(str(m.get("name", "")).translate(_LOWER) == name.translate(_LOWER) for m in others):
+        raise EditError(f"the tile has a marker {name!r} already")
+    return name
+
+
+def _marker(tile: dict, op: dict) -> None:
+    """Add, change or remove one of the tile's markers, kept in time order."""
+    markers = _listed(tile, "markers", "marker")
+    do = op.get("do")
+    if do == "add":
+        name, n = op.get("name"), len(markers) + 1
+        if name in (None, ""):
+            taken = {str(m.get("name", "")).translate(_LOWER) for m in markers}
+            while f"marker {n}" in taken:
+                n += 1
+            name = f"Marker {n}"
+        markers.append({"name": _marker_name(name, markers), "at": _num(op.get("at"), 0, 1e7, "at")})
+    elif do in ("set", "remove"):
+        n = _nth(markers, op.get("marker"), "marker")
+        was = markers.pop(n)
+        if do == "set":
+            if op.get("name") is None and op.get("at") is None:
+                raise EditError("a marker is changed by its at or its name")
+            now = dict(was)
+            if op.get("name") is not None:
+                now["name"] = _marker_name(op["name"], markers)
+            if op.get("at") is not None:
+                now["at"] = _num(op["at"], 0, 1e7, "at")
+            markers.insert(n, now)
+    else:
+        raise EditError(f"a marker is added, set or removed, not {do!r}")
+    markers.sort(key=lambda m: m["at"] if _is_num(m.get("at")) else math.inf)
+    if markers:
+        tile["markers"] = markers
+    else:
+        tile.pop("markers", None)
+
+
 def apply(manifest: dict, op: dict) -> dict:
     """``manifest`` with one operation applied (a new copy; the input is left as it is).
 
@@ -361,6 +424,9 @@ def apply(manifest: dict, op: dict) -> dict:
       {"op": "unblank", "row": r, "at": s}     take the blank slot out
       {"op": "remove", "tile": i}
       {"op": "set", "tile": i, "field": f, "value": v}   f one of FIELDS
+      {"op": "marker", "tile": i, "do": "add", "at": seconds, "name": n}   (name optional)
+      {"op": "marker", "tile": i, "do": "set", "marker": k, "at": seconds, "name": n}  (either)
+      {"op": "marker", "tile": i, "do": "remove", "marker": k}
       {"op": "add", "file": "media/…", "title": t}       a new tile at the end
       {"op": "file", "tile": i, "file": "media/…"}       a tile's new clip
       {"op": "name", "value": name}
@@ -395,6 +461,8 @@ def apply(manifest: dict, op: dict) -> dict:
         arrange(s, grid, keep=set(range(len(s["tiles"]))) - {i})
     elif kind == "set":
         set_field(s["tiles"][_tile(s, op.get("tile"))], op.get("field"), op.get("value"))
+    elif kind == "marker":
+        _marker(s["tiles"][_tile(s, op.get("tile"))], op)
     elif kind == "add":
         n = len(s["tiles"])
         tile = {"file": _media(op.get("file"))}
@@ -457,10 +525,13 @@ set TILE FIELD=VALUE      FIELD one of title, emoji, color, trim_start, trim_end
                           the clip's end), volume (0-1), muted, gain_db (+-24), fade_in,
                           fade_out (0-10 s), loop, hold, pausable, one_shot (on/off),
                           vamp (START,END seconds into the clip, or off)
+marker TILE add SECONDS [NAME]    a named point to jump to, in seconds into the clip
+marker TILE set N at=SECONDS      move marker N (they are in time order), or name=NAME
+marker TILE remove N
 add media/SHA.EXT [TITLE] a new tile at the end (sets.add-media first)
 file TILE media/SHA.EXT   the tile's new clip
 name NAME                 rename the set
-Tiles, rows and slots count from 0; places are for the grid with the moved tile taken out.
+Tiles, rows, slots and markers count from 0; places are for the grid with the moved tile taken out.
 A JSON object ({"op": "move", ...}) is taken as it is."""
 
 
@@ -508,6 +579,16 @@ def parse_op(text: str) -> dict:
         if len(parts) == 2 and "=" in parts[1]:
             field, value = parts[1].split("=", 1)
             return {"op": "set", "tile": num(parts[0]), "field": field.strip(), "value": value}
+    if verb == "marker" and len(args) >= 3:
+        op = {"op": "marker", "tile": num(args[0]), "do": args[1]}
+        last = rest.split(None, 3)[3:]
+        if args[1] == "add":
+            return {**op, "at": args[2], "name": last[0].strip() if last else ""}
+        if args[1] == "remove" and not last:
+            return {**op, "marker": num(args[2])}
+        if args[1] == "set" and last and last[0].split("=", 1)[0] in ("at", "name") and "=" in last[0]:
+            key, value = last[0].split("=", 1)
+            return {**op, "marker": num(args[2]), key: value}
     if verb == "add" and args:
         parts = rest.split(None, 1)
         return {"op": "add", "file": parts[0], "title": parts[1] if len(parts) > 1 else ""}

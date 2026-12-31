@@ -255,3 +255,45 @@ def test_moving_the_trims_start_cuts_a_vamp_leadstinger_would_drop():
     assert set_on(m, "trim_end", 1.5)["vamp"] == [1.0, 2.0]    # it plays the part inside
     odd = one_tile(vamp={"future": 1})
     assert set_on(odd, "trim_start", 1.5)["vamp"] == {"future": 1}
+
+
+def marker(m: dict, **op) -> list[dict]:
+    """Tile 0's markers after one marker operation."""
+    return se.apply(m, {"op": "marker", "tile": 0, **op})["sets"][0]["tiles"][0].get("markers")
+
+
+def test_markers_stay_named_apart_and_in_time_order():
+    m = one_tile(markers=[{"name": "Verse", "at": 1.5, "new": 1}, {"name": "Marker 3", "at": 4.0}])
+    verse, third = m["sets"][0]["tiles"][0]["markers"]
+    assert marker(m, do="add", at="2.0004") == [verse, {"name": "Marker 4", "at": 2.0}, third]
+    assert marker(m, do="add", at=0, name=" Top ")[0] == {"name": "Top", "at": 0}
+    assert marker(m, do="set", marker=0, at=5) == [third, {**verse, "at": 5}]
+    assert marker(m, do="set", marker=0, name="VERSE")[0] == {**verse, "name": "VERSE"}
+    assert marker(m, do="remove", marker=0) == [third]
+    assert marker(one_tile(markers=[verse]), do="remove", marker=0) is None  # as LeadStinger writes none
+    for bad in ({"do": "add", "at": 1, "name": "verse"}, {"do": "add", "at": "soon"},
+                {"do": "set", "marker": 1, "name": "Verse"}, {"do": "set", "marker": 0, "name": " "},
+                {"do": "set", "marker": 0}, {"do": "set", "marker": 2, "at": 1},
+                {"do": "remove", "marker": -1}, {"do": "jump", "marker": 0}):
+        with pytest.raises(se.EditError):
+            marker(m, **bad)
+    with pytest.raises(se.EditError):
+        marker(one_tile(markers={"future": 1}), do="add", at=1)
+
+
+@pytest.mark.parametrize("text, op", [
+    ("marker 0 add 1.5", {"do": "add", "at": "1.5", "name": ""}),
+    ("marker 0 add 1.5 Guitar solo", {"do": "add", "at": "1.5", "name": "Guitar solo"}),
+    ("marker 0 set 2 at=3", {"do": "set", "marker": 2, "at": "3"}),
+    ("marker 0 set 2 name=A = B", {"do": "set", "marker": 2, "name": "A = B"}),
+    ("marker 0 remove 2", {"do": "remove", "marker": 2}),
+])
+def test_the_cli_spells_marker_operations(text, op):
+    assert se.parse_op(text) == {"op": "marker", "tile": 0, **op}
+
+
+@pytest.mark.parametrize("text", ["marker 0", "marker 0 set 1", "marker 0 set 1 color=red",
+                                  "marker 0 remove 1 2", "marker 0 jump 1"])
+def test_bad_marker_spellings_are_refused(text):
+    with pytest.raises(se.EditError):
+        se.parse_op(text)

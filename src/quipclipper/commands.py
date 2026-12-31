@@ -905,12 +905,13 @@ COMMANDS: tuple[Command, ...] = (
             destructive=True, ui="Set editor ▸ Save"),
     Command("sets.edit", "Change a hosted set as the web editor does: arrange its pads "
             "(move, blank, unblank, remove), set a pad's title, emoji, colour, trim, volume, "
-            "gain, fades, loop, press options and vamp, add a pad or give one a new clip, rename "
-            "it. Reads the set, applies each --op in order and writes the whole manifest "
+            "gain, fades, loop, press options, vamp and markers, add a pad or give one a new "
+            "clip, rename it. Reads the set, applies each --op in order and writes the whole manifest "
             "back (409 when it changed since). Every field it doesn't change is kept. "
             "Operations: move TILE slot|gap ROW:SLOT, move TILE row ROW, blank ROW:SLOT, "
-            "unblank ROW:SLOT, remove TILE, set TILE FIELD=VALUE, add media/SHA.EXT [TITLE], "
-            "file TILE media/SHA.EXT, name NAME (from 0; docs/MANUAL.md, Sets).", None, None,
+            "unblank ROW:SLOT, remove TILE, set TILE FIELD=VALUE, marker TILE add SECONDS [NAME], "
+            "marker TILE set N at=SECONDS|name=NAME, marker TILE remove N, "
+            "add media/SHA.EXT [TITLE], file TILE media/SHA.EXT, name NAME (from 0; docs/MANUAL.md, Sets).", None, None,
             params=(Param("set_id", "str", "Set id.", main=True, required=True),
                     Param("op", "list[str]", "One operation (repeat for more, applied in "
                           "order), e.g. 'move 3 slot 0:1' or 'set 2 trim_start=0.5'.",

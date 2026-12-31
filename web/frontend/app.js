@@ -8756,7 +8756,7 @@ $("set-conflict-keep").onclick = () => { $("set-conflict").hidden = true; $("set
 // --- the inspector -----------------------------------------------------------------------
 
 const PAD_KNOWN = new Set(["file", "title", "emoji", "color", "mode", "hold", "pausable", "one_shot",
-  "loop", "volume", "muted", "gain_db", "fade_in", "fade_out", "trim_start", "trim_end", "vamp", "hosted_id"]);
+  "loop", "volume", "muted", "gain_db", "fade_in", "fade_out", "trim_start", "trim_end", "vamp", "markers", "hosted_id"]);
 
 function setsInspector() {
   const sel = setEd.sel;
@@ -8785,6 +8785,7 @@ function setsInspector() {
   $("pad-loop").checked = !!t.loop;
   $("pad-muted").checked = !!t.muted;
   setsVampFields(t);
+  setsMarkerList(t);
   for (const c of $("pad-colors").children) {
     const on = c.dataset.color === (t.color || "blue");
     c.setAttribute("aria-checked", on ? "true" : "false");
@@ -8796,7 +8797,7 @@ function setsInspector() {
   $("pad-kept").textContent = kept.length ? `Also has ${kept.join(", ")}: kept as they are (edit them in LeadStinger).` : "";
   $("pad-play").textContent = setsAud.tile === i && setsAud.node ? "Stop" : "Play";
   $("pad-play").disabled = !t.file;
-  for (const n of $("pad-form").querySelectorAll("input, button.pad-move, #pad-remove")) {
+  for (const n of $("pad-form").querySelectorAll("input, button.pad-move, button.pad-edit, #pad-remove")) {
     if (n.id !== "pad-play") n.disabled = setEd.locked;
   }
   setsWave(t);
@@ -8835,6 +8836,97 @@ for (const id of ["pad-vamp-start-in", "pad-vamp-end-in"]) {
   $(id).addEventListener("change", () => {
     setsField("vamp", [$("pad-vamp-start-in").value.trim(), $("pad-vamp-end-in").value.trim()]);
     setsVampFields(theSet().tiles[setEd.sel.tile], true);  // what it is now, also when that was refused
+  });
+}
+
+// The markers: a row each in the inspector and a handle each on the waveform. Both are
+// changed in place when the pad is drawn again, so a click or the focus on one isn't lost.
+const setsMarkersOf = (t) => (Array.isArray(t.markers) ? t.markers.filter((m) => m && typeof m === "object") : []);
+
+/** Make `list`'s children `n` long: `make(k)` builds the missing ones. */
+function setsFillList(list, n, make) {
+  while (list.children.length > n) list.lastElementChild.remove();
+  while (list.children.length < n) list.appendChild(make(list.children.length));
+}
+
+function setsMarkerList(t) {
+  const markers = setsMarkersOf(t);
+  setsFillList($("pad-marker-list"), markers.length, (k) => {
+    const li = el("li");
+    const name = el("input", { type: "text", title: "The marker's name", maxlength: "200" });
+    const at = el("input", { type: "number", title: "Where the marker is, in seconds into the clip", min: "0", step: "0.01" });
+    const go = el("button", { className: "btn ghost", title: "Play from this marker", text: "▶" });
+    const remove = el("button", { className: "btn ghost pad-edit", title: "Remove this marker", text: "×" });
+    name.dataset.action = at.dataset.action = remove.dataset.action = "sets.edit";
+    go.dataset.action = "sets.media";
+    name.onchange = () => { setsMarker({ do: "set", marker: k, name: name.value }); setsMarkerList(theSet().tiles[setEd.sel.tile]); };
+    at.onchange = () => {
+      const dur = +$("pad-wave").dataset.duration;  // none until the clip is decoded
+      const past = dur && +at.value > dur;           // LeadStinger takes none there either
+      if (past) setsError(`The clip ends at ${fmtTrimTime(dur)}: a marker can't be after it.`);
+      const now = past ? k : setsMarker({ do: "set", marker: k, at: at.value.trim() });
+      setsMarkerList(theSet().tiles[setEd.sel.tile]);
+      if (now !== k && document.activeElement === at) $("pad-marker-list").children[now].children[1].focus();  // it passed another
+    };
+    go.onclick = () => setsAudition(setEd.sel.tile, { restart: true, from: setsMarkersOf(theSet().tiles[setEd.sel.tile])[k].at });
+    remove.onclick = () => {
+      const left = setsMarkersOf(theSet().tiles[setEd.sel.tile]).length - 1;
+      setsMarker({ do: "remove", marker: k });
+      const row = $("pad-marker-list").children[Math.min(k, left - 1)];
+      (row ? row.lastElementChild : $("pad-marker-add")).focus();
+    };
+    li.append(name, at, go, remove);
+    return li;
+  });
+  const [start, end] = SG.trimOf(t);
+  markers.forEach((m, k) => {
+    const [name, at, go, remove] = $("pad-marker-list").children[k].children;
+    name.value = m.name ?? "";
+    at.value = m.at;
+    name.setAttribute("aria-label", `Name of marker ${k + 1}`);
+    at.setAttribute("aria-label", `Seconds of ${m.name}`);
+    go.setAttribute("aria-label", `Play from ${m.name}`);
+    remove.setAttribute("aria-label", `Remove ${m.name}`);
+    go.disabled = m.at < start || (end !== null && m.at >= end);  // trimmed off
+  });
+}
+
+/** One marker operation on the selected pad; the changed marker's place afterwards. */
+function setsMarker(op) {
+  const i = setEd.sel.tile, t = theSet().tiles[i];
+  const was = op.do === "add" ? null : setsMarkersOf(t)[op.marker];
+  if (op.do === "set" && (op.name ?? was.name) === was.name && String(op.at ?? was.at) === String(was.at)) return op.marker;
+  const words = { add: "marker on", set: "marker of", remove: "marker off" };
+  if (!setsDo({ op: "marker", tile: i, ...op }, `${words[op.do]} “${padName(t, i)}”`)) return op.marker;
+  if (op.do === "remove") { announce(`Removed ${was.name}. Undo brings it back.`); return op.marker; }
+  // The one that isn't among the markers as they were.
+  const old = new Set(setsMarkersOf(t).map((m) => JSON.stringify(m)));
+  const now = setsMarkersOf(theSet().tiles[i]).findIndex((m) => !old.has(JSON.stringify(m)));
+  return now < 0 ? op.marker : now;
+}
+
+$("pad-marker-add").onclick = () => {
+  const i = setEd.sel.tile, t = theSet().tiles[i];
+  const now = setsMarker({ do: "add", at: setsAud.tile === i && setsAud.node ? setsPlayingAt() : SG.trimOf(t)[0] });
+  const m = setsMarkersOf(theSet().tiles[i])[now];
+  if (m) announce(`Added ${m.name} at ${fmtTrimTime(m.at)}.`);
+};
+
+/** A handle per marker on the waveform, `dur` seconds long; none before it is decoded. */
+function setsMarkerHandles(t, dur) {
+  const markers = dur ? setsMarkersOf(t) : [];
+  const box = $("pad-wave-markers");
+  setsFillList(box, markers.length, (k) => {
+    const node = el("div", { className: "trim-handle marker", role: "slider", tabindex: "0", title: "A marker: drag, or arrows (Shift: bigger steps)" });
+    setsWaveSlider(node, (v) => $("pad-wave-markers").children[setsMarker({ do: "set", marker: k, at: v })]);
+    return node;
+  });
+  markers.forEach((m, k) => {
+    const node = box.children[k];
+    node.hidden = !(m.at >= 0 && m.at <= dur);
+    if (node.hidden) return;
+    setsHandle(node, m.at, dur, 0, dur);
+    node.setAttribute("aria-label", `Marker ${m.name}`);
   });
 }
 
@@ -8922,6 +9014,7 @@ async function setsWave(tile) {
   setsHandle($("pad-trim-end"), known, known, set0, known);
   if (set1 === null) $("pad-trim-end").setAttribute("aria-valuetext", "The clip's end");
   setsVampHandles(SG.vampOf(tile, known), known, set0, known);
+  if (!box.dataset.duration) setsMarkerHandles(tile, 0);
   let buf;
   try {
     buf = await setsBuffer(tile.file);
@@ -8963,6 +9056,7 @@ async function setsWave(tile) {
   setsHandle($("pad-trim-start"), start, dur, 0, end - TRIM_GAP);
   setsHandle($("pad-trim-end"), end, dur, start + TRIM_GAP, dur);
   setsVampHandles(vamp, dur, start, end);
+  setsMarkerHandles(tile, dur);
 }
 
 const TRIM_GAP = 0.01;                   // seconds the trim's handles stay apart
@@ -8989,7 +9083,8 @@ function setsHandle(node, v, dur, lo, hi) {
 }
 
 /** Let a slider on the waveform be dragged and moved with the arrow keys, inside the limits
- *  setsHandle gave it; `commit(seconds)` writes where it was put. */
+ *  setsHandle gave it; `commit(seconds)` writes where it was put, and may return the slider
+ *  that stands for it now. */
 function setsWaveSlider(node, commit) {
   const within = (v) => +Math.min(Math.max(v, +node.dataset.lo), +node.dataset.hi).toFixed(3);
   node.addEventListener("keydown", (e) => {
@@ -8997,9 +9092,9 @@ function setsWaveSlider(node, commit) {
     const step = { ArrowLeft: -1, ArrowDown: -1, ArrowRight: 1, ArrowUp: 1, PageDown: -10, PageUp: 10 }[e.key];
     if (!step && e.key !== "Home" && e.key !== "End") return;
     e.preventDefault();
-    commit(within(e.key === "Home" ? -Infinity : e.key === "End" ? Infinity
+    const now = commit(within(e.key === "Home" ? -Infinity : e.key === "End" ? Infinity
       : +node.dataset.at + step * (e.shiftKey ? 0.1 : 0.01)));
-    node.focus();
+    (now || node).focus();
   });
   node.addEventListener("pointerdown", (e) => {
     const dur = +$("pad-wave").dataset.duration;
@@ -9014,8 +9109,7 @@ function setsWaveSlider(node, commit) {
       node.removeEventListener("pointerup", done);
       node.removeEventListener("pointercancel", done);
       if (ev.type === "pointercancel") { setsInspector(); return; }
-      commit(at(ev));
-      node.focus();
+      (commit(at(ev)) || node).focus();
     };
     node.addEventListener("pointermove", move);
     node.addEventListener("pointerup", done);
@@ -9103,7 +9197,8 @@ function setsPlayOn() {
 }
 $("pad-play-on").onclick = setsPlayOn;
 
-async function setsAudition(i, { restart = false } = {}) {
+/** Play pad `i` (again: stop it), or with `from` (seconds into the clip) from there. */
+async function setsAudition(i, { restart = false, from = null } = {}) {
   if (setsAud.tile === i && setsAud.node && !restart) { setsAuditionStop(); announce("Stopped."); return; }
   setsAuditionStop();
   const t = theSet().tiles[i];
@@ -9130,15 +9225,17 @@ async function setsAudition(i, { restart = false } = {}) {
   const fin = Math.min(t.fade_in || 0, len / 2), fout = Math.min(t.fade_out || 0, len / 2);
   gain.gain.setValueAtTime(fin ? 0 : level, now);
   if (fin) gain.gain.setValueCurveAtTime(GENTLE(true).map((v) => v * level), now, fin);
+  const begin = from !== null && from > start && from < end ? from : start;
   const vamp = SG.vampOf(t, buf.duration);
-  const loop = vamp || (t.loop ? [start, end] : null);
+  const vamping = !!vamp && begin < vamp[1];  // past it, it is let go already
+  const loop = vamping ? vamp : (t.loop ? [start, end] : null);
   if (loop) {
     src.loop = true;
     [src.loopStart, src.loopEnd] = loop;
   }
-  src.start(now, start);
-  Object.assign(setsAud, { node: src, gain, tile: i, from: start, since: now, loop, end, level, fadeOut: fout,
-    faded: fin ? now + fin + 0.001 : now, after: t.loop ? [start, end] : null, vamping: !!vamp });
+  src.start(now, begin);
+  Object.assign(setsAud, { node: src, gain, tile: i, from: begin, since: now, loop, end, level, fadeOut: fout,
+    faded: fin ? now + fin + 0.001 : now, after: t.loop ? [start, end] : null, vamping });
   if (!loop) setsPlayOut(now);
   setsPlayOnState();
   src.onended = () => { if (setsAud.node === src) setsAuditionStop(); };

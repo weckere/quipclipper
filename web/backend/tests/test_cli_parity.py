@@ -588,11 +588,12 @@ def test_round_trip_sets_new_and_edit(served, capsys, tmp_path):
     # A dry run prints the manifest and writes nothing.
     code, out = _run(transport, ["sets.edit", sid, "-o", "move 2 row 0", "-o",
                                  "set 1 trim_start=0.5", "-o", "set 1 loop=on",
-                                 "--dry-run"], capsys)
+                                 "-o", "marker 1 add 1.5 Guitar solo", "--dry-run"], capsys)
     dry = _last_json(out)
     assert code == 0 and dry["dry_run"] and dry["revision"] == 2, out
     the_set = dry["manifest"]["sets"][0]
     assert the_set["rows"] == [1, 2] and the_set["tiles"][1]["trim_start"] == 0.5
+    assert the_set["tiles"][1]["markers"] == [{"name": "Guitar solo", "at": 1.5}]
     code, out = _run(transport, ["sets.get", sid], capsys)
     assert _last_json(out)["revision"] == 2
     code, out = _run(transport, ["sets.edit", sid, "-o", "move 2 row 0",

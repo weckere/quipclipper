@@ -1167,12 +1167,18 @@ way LeadStinger arranges its own board, without a model of a tile:
   both on the same seeded edits and compares them, and Ctrl/⌘+arrow is LeadStinger's
   `row_move`.
 - *Operations on the manifest as read.* Each change (move, blank, unblank, remove, set a
-  field, add, a new clip, rename) is a pure function from manifest to manifest that touches
+  field, a marker, add, a new clip, rename) is a pure function from manifest to manifest that touches
   only its own fields, written as LeadStinger writes them (a default is left out); every
   other field goes back as it came. Two exceptions: an action tile's `targets` in its own set
   name tiles by place, so they are renumbered when tiles move; and a trim start moved into a
   `vamp` cuts the vamp there, because LeadStinger drops a vamp that begins before the trim
   when it reads the set.
+- *A marker is changed by its place in the list.* The operations name a marker by its number
+  in time order, as they name tiles, so names with spaces or digits need no quoting rules and
+  a marker's unknown fields stay on it when it moves. The rules are LeadStinger's: time order,
+  and no name twice whatever its case, since it finds a marker by name. A trim leaves markers
+  alone (their times count from the file's start). The operations don't know the clip's
+  length; the browser does, and refuses a time past it.
 - *Pads are dragged by pointer events.* The browser's own drag and drop never starts from a
   touch, so mouse, pen and finger share one path, and `setgrid.js` `dropAt` turns a point on
   the drawn board into a place (a pure function, tested under node). A mouse drags after a

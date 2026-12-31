@@ -446,12 +446,17 @@ narrow pad, so its longest word fits on one line.
   violet handles at the top of the waveform, use the arrow keys on them, or type its start and
   end. It lies inside the trim and lasts at least 0.05 s. Moving the trim's start into the vamp
   cuts the vamp there, and past it takes the vamp out (LeadStinger would drop it otherwise).
+- **Markers.** Named points to jump to in LeadStinger. **Add marker** puts one where the pad is
+  playing now, or at its trim start when it isn't; rename it or type its time in the list, or
+  drag its flag at the bottom of the waveform (or use the arrow keys on it). The list stays in
+  time order, and two markers of a pad can't have the same name. **▶** plays from a marker (not
+  from one that is trimmed off), **×** removes it.
 - **Audition.** **Play** (or Space on the board, or a double-click) plays the pad as
   LeadStinger would: from its trim start to its trim end, at its volume and gain, with its
   fades, looping when it loops. Play again to stop. A vamp loops until **Play on**, beside its
   times, lets it go.
 - **Everything else is kept.** Settings the editor doesn't show (hotkeys, cues and
-  subtitles, markers, actions, outputs and sends, OSC and MIDI messages, pictures, notes
+  subtitles, actions, outputs and sends, OSC and MIDI messages, pictures, notes
   and any field a newer LeadStinger adds) go back exactly as they were; the inspector lists
   the ones a pad has. Change them in LeadStinger. An action pad that targets other pads keeps
   pointing at the same pads when you move them, also when they are in another set kept here;
@@ -492,8 +497,10 @@ new last row); a place is counted with the moved pad already taken out of its sl
 `blank ROW:SLOT` and `unblank ROW:SLOT` add and remove blank slots, `remove TILE` removes a
 pad, `set TILE FIELD=VALUE` sets `title`, `emoji`, `color`, `trim_start`, `trim_end` (empty:
 the clip's end), `volume` (0–1), `muted`, `gain_db`, `fade_in`, `fade_out`, `loop`, `hold`,
-`pausable` or `one_shot` (on/off), or `vamp` (`START,END` in seconds, or `off`), `add` and `file` name a clip `sets.add-media` uploaded,
-and `name NAME` renames the set. A set changed since `sets.edit` read it is refused (`409`).
+`pausable` or `one_shot` (on/off), or `vamp` (`START,END` in seconds, or `off`), `add` and `file` name a clip
+`sets.add-media` uploaded, and `name NAME` renames the set. `marker TILE add SECONDS [NAME]`
+adds a marker, `marker TILE set N at=SECONDS` (or `name=NAME`) changes marker N, and
+`marker TILE remove N` removes it; markers count from 0 in time order. A set changed since `sets.edit` read it is refused (`409`).
 
 ### Settings
 
