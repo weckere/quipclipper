@@ -18,9 +18,10 @@ from urllib.parse import parse_qs, urlparse
 import pytest
 from fastapi.testclient import TestClient
 
-from quipclipper_web import jellyfin
+from quipclipper_web import jellyfin, jellyfin_index
 from quipclipper_web.app import create_app
 from quipclipper_web.config import Settings
+from waits import PATIENCE, wait_job, wait_until
 
 KEY = "jf-test-key"
 
@@ -176,15 +177,64 @@ class FakeJellyfin:
 
         self.server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
         self.url = f"http://127.0.0.1:{self.server.server_address[1]}"
-        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+        # The poll is how long close() waits for the loop to notice.
+        threading.Thread(target=self.server.serve_forever, args=(0.01,), daemon=True).start()
 
     def close(self):
         self.server.shutdown()
         self.server.server_close()
 
 
+NOW = datetime.now(timezone.utc)
+
+
+@pytest.fixture(autouse=True)
+def _it_is_now(monkeypatch):
+    """The sessions' reports are dated from ``NOW``, so the app reads that time too: how
+    long ago a client was seen doesn't grow with the test run."""
+    monkeypatch.setattr(jellyfin, "_now", lambda: NOW)
+
+
+class Countdowns(list):
+    """The timers the clips scan started, in order; none runs down by itself."""
+
+    def make(self, delay, then):
+        self.append(_Countdown(delay, then))
+        return self[-1]
+
+    def run_down(self):
+        """The delay passes: every timer that was started and not cancelled goes off."""
+        for t in self:
+            if t.running:
+                t.running = False
+                t.then()
+
+
+class _Countdown:
+    def __init__(self, delay, then):
+        self.delay, self.then, self.running, self.daemon = delay, then, False, False
+
+    def start(self):
+        self.running = True
+
+    def cancel(self):
+        self.running = False
+
+
+@pytest.fixture(autouse=True)
+def countdowns(monkeypatch):
+    """The clips scan waits for the test, not for 10 s: no test that cuts a clip leaves a
+    timer behind either."""
+    made = Countdowns()
+    monkeypatch.setattr(jellyfin_index, "_Timer", made.make)
+    return made
+
+
 @pytest.fixture()
-def fake():
+def fake(monkeypatch):
+    # The app gives Jellyfin 5 s to answer; the fake may need longer on a starved machine.
+    monkeypatch.setattr(jellyfin.JellyfinClient.__init__, "__defaults__", (PATIENCE,))
+    monkeypatch.setattr(jellyfin, "INDEX_TIMEOUT", PATIENCE)
     f = FakeJellyfin()
     yield f
     f.close()
@@ -299,17 +349,16 @@ def test_sessions_maps_the_path_and_reports_the_playhead(fake, tmp_path, media):
 
 def test_a_playing_session_extrapolates_from_its_last_report(fake, tmp_path, media):
     root, _ = media
-    now = datetime.now(timezone.utc)
     fake.sessions = [
         _session(Id="a", PlayState={"PositionTicks": 100 * jellyfin.TICKS, "IsPaused": False},
-                 LastPlaybackCheckIn=_iso(now - timedelta(seconds=6))),
+                 LastPlaybackCheckIn=_iso(NOW - timedelta(seconds=6))),
         # A client silent for minutes is not assumed to have played on for minutes.
         _session(Id="b", PlayState={"PositionTicks": 100 * jellyfin.TICKS, "IsPaused": False},
-                 LastPlaybackCheckIn=_iso(now - timedelta(minutes=5))),
+                 LastPlaybackCheckIn=_iso(NOW - timedelta(minutes=5))),
     ]
     rows = {s["id"]: s for s in
             _client(_env(fake, tmp_path, root)).get("/api/jellyfin/sessions").json()["sessions"]}
-    assert 105.5 < rows["a"]["position"] < 108
+    assert rows["a"]["position"] == 106.0
     assert rows["a"]["reported_position"] == 100.0
     assert rows["b"]["position"] == 100.0 + jellyfin.MAX_EXTRAPOLATE
 
@@ -471,17 +520,6 @@ def known(fake, media):
     return media
 
 
-def _wait_job(c: TestClient, job_id: str) -> dict:
-    import time
-
-    for _ in range(200):
-        job = c.get(f"/api/jobs/{job_id}").json()
-        if job["status"] not in ("queued", "running"):
-            return job
-        time.sleep(0.02)
-    raise AssertionError("job never finished")
-
-
 def test_reindex_builds_the_index_and_keeps_it_on_disk(fake, tmp_path, known):
     root, ep = known
     c = _client(_env(fake, tmp_path, root))
@@ -501,8 +539,6 @@ def test_reindex_builds_the_index_and_keeps_it_on_disk(fake, tmp_path, known):
 
 
 def test_the_index_is_read_in_pages(fake, tmp_path, media, monkeypatch):
-    from quipclipper_web import jellyfin_index
-
     root, _ = media
     monkeypatch.setattr(jellyfin_index, "PAGE_SIZE", 2)
     fake.library = [_episode(Id=f"{i:032x}", Path=f"/shows/S/Season 1/e{i}.mkv")
@@ -604,8 +640,6 @@ def test_rows_jellyfin_doesnt_know_have_no_poster(fake, tmp_path, media):
 
 
 def test_a_stale_index_rebuilds_in_the_background(fake, tmp_path, known):
-    from quipclipper_web import jellyfin_index
-
     root, ep = known
     now = [1000.0]
     index = jellyfin_index.JellyfinIndex(
@@ -613,7 +647,7 @@ def test_a_stale_index_rebuilds_in_the_background(fake, tmp_path, known):
         (("/shows", str(root)),), [root], refresh_every=3600, clock=lambda: now[0])
     index.lookup(ep.resolve())  # nothing built yet: the lookup starts a build in the background
     assert index._thread is not None  # (what it answered meanwhile is a race: not checked)
-    index._thread.join(60)
+    index._thread.join(PATIENCE)
     assert index.lookup(ep.resolve())["title"] == "The Best of Both Worlds"
     fake.library[0]["Name"] = "Renamed"
     now[0] += 60
@@ -621,14 +655,12 @@ def test_a_stale_index_rebuilds_in_the_background(fake, tmp_path, known):
     builds = len([r for r in fake.requests if r[1].get("Recursive")])
     now[0] += 3600
     index.lookup(ep.resolve())  # an hour on: rebuilt, the old entry answers meanwhile
-    index._thread.join(60)
+    index._thread.join(PATIENCE)
     assert len([r for r in fake.requests if r[1].get("Recursive")]) == builds + 1
     assert index.lookup(ep.resolve())["title"] == "Renamed"
 
 
 def test_an_index_mapped_with_another_path_map_is_not_reused(fake, tmp_path, known):
-    from quipclipper_web import jellyfin_index
-
     root, ep = known
     mk = lambda pm: jellyfin_index.JellyfinIndex(  # noqa: E731
         tmp_path / "state", lambda: jellyfin.JellyfinClient(fake.url, KEY), pm, [root])
@@ -638,8 +670,6 @@ def test_an_index_mapped_with_another_path_map_is_not_reused(fake, tmp_path, kno
 
 
 def test_two_movies_in_one_folder_give_the_folder_no_poster(tmp_path):
-    from quipclipper_web import jellyfin_index
-
     movie = {"Type": "Movie", "Name": "A", "Id": MOVIE_ID, "ImageTags": {"Primary": TAG},
              "Path": "/movies/Both/a.mkv"}
     files, folders = jellyfin_index.build_index(
@@ -674,7 +704,7 @@ def _clip(c: TestClient, path: Path, template: str | None) -> Path:
     with patch("quipclipper_web.app.cut_clip", side_effect=fake_cut):
         resp = c.post("/api/clip", json=body)
         assert resp.status_code == 200, resp.text
-        assert _wait_job(c, resp.json()["job_id"])["status"] == "done"
+        assert wait_job(c, resp.json()["job_id"])["status"] == "done"
     return out[0]
 
 
@@ -784,31 +814,14 @@ def _clips_env(fake, tmp_path, root):
         f"/shows={root}:/clips={tmp_path / 'clips'}"))
 
 
-@pytest.fixture()
-def quick_scan(monkeypatch):
-    from quipclipper_web import jellyfin_index
-
-    monkeypatch.setattr(jellyfin_index, "REFRESH_DELAY", 0.2)
-
-
-def _settle(fake, n=1):
-    import time
-
-    for _ in range(100):
-        if len(fake.refreshed) >= n:
-            break
-        time.sleep(0.02)
-    time.sleep(0.3)  # and nothing more follows
+def _landed(countdowns, n):
+    """Wait until ``n`` clips have (re)started the countdown: a job says it is done just
+    before that."""
+    wait_until(lambda: len(countdowns) == n and countdowns[-1].running,
+               lambda: f"{n} clips to land: {len(countdowns)} did")
 
 
-def test_clips_landing_scan_their_library_once(fake, tmp_path, media, monkeypatch):
-    import time
-
-    from quipclipper_web import jellyfin_index
-
-    # Long enough that the second cut lands inside the delay even on a loaded build host
-    # (a 0.2 s delay failed on a busy build host at load 40: two scans).
-    monkeypatch.setattr(jellyfin_index, "REFRESH_DELAY", 3.0)
+def test_clips_landing_scan_their_library_once(fake, tmp_path, media, countdowns):
     root, ep = media
     fake.folders = [
         {"Name": "Shows", "ItemId": "5" * 32, "Locations": ["/shows"]},
@@ -816,26 +829,39 @@ def test_clips_landing_scan_their_library_once(fake, tmp_path, media, monkeypatc
     ]
     c = _client(_clips_env(fake, tmp_path, root))
     _clip(c, ep, "{timestamp}")
+    _landed(countdowns, 1)
     _clip(c, ep, "{timestamp}")  # a second clip inside the delay: still one scan
-    for _ in range(300):
-        if fake.refreshed:
-            break
-        time.sleep(0.05)
-    time.sleep(0.5)  # and nothing more follows
+    _landed(countdowns, 2)
+    assert [t.delay for t in countdowns] == [jellyfin_index.REFRESH_DELAY] * 2
+    assert [t.running for t in countdowns] == [False, True]  # the count starts over
+    assert fake.refreshed == []  # nothing before the delay is over
+    countdowns.run_down()
     assert fake.refreshed == ["6" * 32]
+    assert len(countdowns) == 2  # and nothing more follows
     (_, query, _) = [r for r in fake.requests if r[0].endswith("/Refresh")][0]
     assert query["Recursive"] == "true"
 
 
-def test_no_scan_without_a_clips_library_or_outside_the_clips_folder(fake, tmp_path, media,
-                                                                    quick_scan):
-    from quipclipper_web import jellyfin_index
+def test_the_scan_follows_when_the_delay_is_over(fake, tmp_path, monkeypatch):
+    """The same with the real timer, and no delay to wait for."""
+    monkeypatch.setattr(jellyfin_index, "_Timer", threading.Timer)
+    fake.folders = [{"Name": "Clips", "ItemId": "6" * 32, "Locations": ["/clips"]}]
+    r = jellyfin_index.LibraryRefresher(lambda: jellyfin.JellyfinClient(fake.url, KEY),
+                                        tmp_path / "clips",
+                                        (("/clips", str(tmp_path / "clips")),), delay=0)
+    r.poke()
+    wait_until(lambda: r.last, "the scan")
+    assert r.last["library"] == "Clips" and fake.refreshed == ["6" * 32]
 
+
+def test_no_scan_without_a_clips_library_or_outside_the_clips_folder(fake, tmp_path, media,
+                                                                    countdowns):
     root, ep = media
     fake.folders = [{"Name": "Shows", "ItemId": "5" * 32, "Locations": ["/shows"]}]
     c = _client(_clips_env(fake, tmp_path, root))
     _clip(c, ep, "{timestamp}")
-    _settle(fake, 0)
+    _landed(countdowns, 1)
+    countdowns.run_down()
     assert fake.refreshed == []
     r = jellyfin_index.LibraryRefresher(lambda: jellyfin.JellyfinClient(fake.url, KEY),
                                         tmp_path / "clips", (("/shows", str(root)),))
@@ -843,8 +869,6 @@ def test_no_scan_without_a_clips_library_or_outside_the_clips_folder(fake, tmp_p
 
 
 def test_library_for_picks_the_closest_folder(tmp_path):
-    from quipclipper_web import jellyfin_index
-
     (tmp_path / "media" / "clips").mkdir(parents=True)
     libs = [{"Name": "All", "ItemId": "1", "Locations": ["/media"]},
             {"Name": "Clips", "ItemId": "2", "Locations": ["/media/clips", 7]},
@@ -880,9 +904,6 @@ def test_cli_lookup_prints_what_jellyfin_knows(fake, known, cli_run, capsys):
 
 
 # --- Play on… (M22): list the clients that can be controlled, start a line on one --------
-
-NOW = datetime.now(timezone.utc)
-
 
 def _client_session(id, device, client, *, remote=True, media=("Audio", "Video"),
                     ago=30, **over) -> dict:
@@ -1509,8 +1530,6 @@ def test_a_derived_map_finds_a_root_inside_a_library_folder(fake, tmp_path, know
 def test_each_folder_of_a_library_gets_its_own_samples(fake, tmp_path, monkeypatch):
     """A library of two folders whose first dozen files are all in one of them: the other
     folder is still sampled (Jellyfin's order isn't by folder), a page at a time."""
-    from quipclipper_web import jellyfin_index
-
     monkeypatch.setattr(jellyfin_index, "DERIVE_PAGE", 4)
     a, b = tmp_path / "a", tmp_path / "b"
     fake.folders = [{"Name": "Shows", "ItemId": SHOWS_LIB, "Locations": ["/shows", "/more"]}]
@@ -1564,8 +1583,6 @@ def test_an_explicit_path_map_wins_and_nothing_is_derived(fake, tmp_path, known)
 
 
 def test_before_any_build_the_map_says_none(fake, tmp_path, known):
-    from quipclipper_web import jellyfin_index
-
     root, _ = known
     index = jellyfin_index.JellyfinIndex(
         tmp_path / "state", lambda: jellyfin.JellyfinClient(fake.url, KEY), (), [root])
@@ -1574,8 +1591,6 @@ def test_before_any_build_the_map_says_none(fake, tmp_path, known):
 
 
 def test_the_derived_map_maps_sessions_and_the_clips_scan(fake, tmp_path, known):
-    from quipclipper_web import jellyfin_index
-
     root, ep = known
     clips = tmp_path / "clips"
     (clips / "x").mkdir(parents=True)
@@ -1620,8 +1635,6 @@ def test_a_derivation_that_finds_nothing_keeps_the_map_that_worked(fake, tmp_pat
 def test_the_plugins_reindex_waits_for_the_first_derived_map(fake, tmp_path, known, monkeypatch):
     """source=jellyfin before any map is derived: 503 (try again), not a 422 the plugin
     would take as final; once derived, the same request is mapped and queued."""
-    from quipclipper_web import jellyfin_index
-
     root, ep = known
     (ep.parent / "S03E26.en.srt").write_text("1\n00:00:01,000 --> 00:00:02,000\nHi.\n")
     fake.folders = [{"Name": "Shows", "ItemId": SHOWS_LIB, "Locations": ["/shows"]}]

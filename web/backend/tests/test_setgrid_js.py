@@ -259,7 +259,7 @@ def test_the_inspector_names_what_an_action_is_on():
               "G.targetNames({}, a, l)]));")
     proc = subprocess.run([NODE, "-e", script, str(FRONTEND / "setgrid.js"),
                            json.dumps([tile, tiles, links])],
-                          capture_output=True, text=True, timeout=60)
+                          capture_output=True, text=True, timeout=PATIENCE)
     assert proc.returncode == 0, proc.stderr
     assert json.loads(proc.stdout) == [[
         "“A”", "an untitled pad", "every pad of this set", "a pad that isn't there",

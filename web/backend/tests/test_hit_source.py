@@ -23,6 +23,7 @@ from quipclipper_web import sub_cache as sub_cache_mod
 from quipclipper_web.app import create_app
 from quipclipper_web.config import Settings
 from quipclipper_web.sub_cache import SubtitleCache
+from waits import PATIENCE
 
 LINE = "You're gonna need a bigger boat."
 FIELDS = ("source", "track", "sidecar")
@@ -188,7 +189,8 @@ def test_the_server_works_the_sources_out_when_it_starts(tmp_path, media, monkey
     with TestClient(app) as c:
         for t in threading.enumerate():
             if t.name == "qc-listing-warm":
-                t.join(30)
+                t.join(PATIENCE)
+                assert not t.is_alive()
         assert len(json.loads(store.read_text())["entries"]) == 2
         _no_entry_reads(monkeypatch)
         hits = _folder(c, media)

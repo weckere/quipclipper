@@ -727,8 +727,9 @@ def test_sets_read_and_sets_write_scopes_and_a_full_token(tmp_path):
 
 
 def test_a_leadstinger_set_job_can_keep_its_set_here(tmp_path):
-    import time
     from unittest.mock import patch
+
+    from waits import wait_job
 
     media = tmp_path / "media"
     media.mkdir()
@@ -747,12 +748,7 @@ def test_a_leadstinger_set_job_can_keep_its_set_here(tmp_path):
             "items": [{"path": str(media / "movie.mkv"), "start": 3, "end": 5,
                        "title": "Line", "before": 2}]})
         assert r.status_code == 200, r.text
-        job = c.get(f"/api/jobs/{r.json()['job_id']}").json()
-        for _ in range(600):  # the job runs on the clip pool; wait for it, as long as it takes
-            if job["status"] in ("done", "failed", "cancelled"):
-                break
-            time.sleep(0.05)
-            job = c.get(f"/api/jobs/{r.json()['job_id']}").json()
+        job = wait_job(c, r.json()["job_id"])
     assert job["status"] == "done", job
     hosted = job["result"]["set"]
     assert (hosted["name"], hosted["tiles"], hosted["revision"]) == ("Movie", 1, 1)

@@ -823,7 +823,10 @@ event, a thread or a child process. The `hold` fixture makes the events a fake b
 have no limit of their own, since one that lets go by itself after 5 s decides the result on a
 slow machine, and the end of the test sets them all, so a failed test leaves nothing blocked.
 A CLI command that follows a job looks again after 10 ms in tests, not after a second. A test
-that patches what a job calls waits for the job inside the patch.
+that patches what a job calls waits for the job inside the patch. A delay, a time limit or a
+"now" of the app itself is one the tests can replace (a parameter, or a module attribute such
+as `jellyfin_index._Timer` and `jellyfin._now`): the test runs a countdown down itself, and
+gives a limit it isn't about `PATIENCE`.
 
 *Alternative considered:* a switch in the launcher (an environment variable) that turns the
 lowering off. Rejected: on a server, one stray variable would let whisper take the CPU that

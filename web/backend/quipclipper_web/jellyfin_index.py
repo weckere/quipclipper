@@ -33,6 +33,8 @@ PAGE_SIZE = 5000
 # After a failed build, wait this long before trying again on the next lookup.
 RETRY_AFTER = 300.0
 REFRESH_DELAY = 10.0  # seconds after the last clip lands before the library scan
+# The countdown to it: a module attribute so tests replace it (no real delays).
+_Timer = threading.Timer
 
 # Jellyfin item ids and image tags are 32 hex digits.
 ITEM_ID_RE = re.compile(r"[0-9a-f]{32}\Z")
@@ -509,7 +511,7 @@ class LibraryRefresher:
         with self._lock:
             if self._timer is not None:
                 self._timer.cancel()
-            self._timer = threading.Timer(self._delay, self.refresh)
+            self._timer = _Timer(self._delay, self.refresh)
             self._timer.daemon = True
             self._timer.start()
 

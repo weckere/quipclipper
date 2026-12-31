@@ -277,6 +277,11 @@ def _session_fields(s: dict) -> dict:
     }
 
 
+def _now() -> datetime:
+    """The time a session's last report is measured against; tests replace it."""
+    return datetime.now(timezone.utc)
+
+
 def now_playing(
     raw: list[dict],
     path_map: tuple[tuple[str, str], ...],
@@ -291,7 +296,7 @@ def now_playing(
     ``include_idle`` (Play on…, M22) adds the sessions with nothing playing, after them,
     most recently active first: each one seen within ``ACTIVE_WITHIN``, and any that can
     be controlled (``raw`` may then reach further back, ``CONTROLLABLE_WITHIN``)."""
-    now = now or datetime.now(timezone.utc)
+    now = now or _now()
     out, idle = [], []
     for s in raw:
         if include_idle:  # raw reaches back further: keep only what the default would, or

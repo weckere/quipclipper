@@ -14,6 +14,7 @@ from fastapi.testclient import TestClient
 from quipclipper_web import pairing, play_targets
 from quipclipper_web.app import create_app
 from quipclipper_web.config import Settings
+from waits import PATIENCE
 
 CSRF = {"X-Quipclipper": "1"}
 T0 = 1_800_000_000.0
@@ -25,6 +26,17 @@ class Clock:
 
     def __call__(self) -> float:
         return self.t
+
+
+@pytest.fixture(autouse=True)
+def _nothing_times_out(monkeypatch):
+    """A poll, a send's delivery and the wait for its report give up only on a hang: the
+    limits people get (25 s and 10 s) would decide a round trip on a starved machine. A
+    test of a wait that runs out sets it to 0."""
+    monkeypatch.setattr(play_targets, "WAIT_MAX", PATIENCE)
+    limits = play_targets.PlayTargets.__init__.__kwdefaults__
+    monkeypatch.setitem(limits, "deliver_wait", PATIENCE)
+    monkeypatch.setitem(limits, "result_wait", PATIENCE)
 
 
 # --- the registry on its own ---------------------------------------------------------------
@@ -43,7 +55,7 @@ def test_registry_round_trip_through_a_waiting_poll():
     reg = play_targets.PlayTargets(clock)
 
     async def run():
-        poll = asyncio.create_task(reg.receive(TV, "VLC", 25))
+        poll = asyncio.create_task(reg.receive(TV, "VLC", PATIENCE))
         await asyncio.sleep(0)            # the poll registers and waits
         assert [t["id"] for t in reg.targets(_alive)] == ["tv1"]
         send = asyncio.create_task(reg.send("tv1", PLAY, "phone", _alive))
@@ -129,9 +141,9 @@ def test_registry_newer_poll_ends_the_older_one_empty():
     reg = play_targets.PlayTargets(Clock())
 
     async def run():
-        old = asyncio.create_task(reg.receive(TV, "VLC", 25))
+        old = asyncio.create_task(reg.receive(TV, "VLC", PATIENCE))
         await asyncio.sleep(0)
-        new = asyncio.create_task(reg.receive(TV, "VLC", 25))
+        new = asyncio.create_task(reg.receive(TV, "VLC", PATIENCE))
         await asyncio.sleep(0)
         assert await old is None
         send = asyncio.create_task(reg.send("tv1", PLAY, "a", _alive))
@@ -147,7 +159,7 @@ def test_registry_forget_ends_the_poll_and_the_target():
     reg = play_targets.PlayTargets(Clock())
 
     async def run():
-        poll = asyncio.create_task(reg.receive(TV, "VLC", 25))
+        poll = asyncio.create_task(reg.receive(TV, "VLC", PATIENCE))
         await asyncio.sleep(0)
         reg.forget("tv1")
         with pytest.raises(play_targets.Revoked):
@@ -187,7 +199,7 @@ def test_registry_a_poll_whose_client_went_away_takes_nothing():
 
     async def run():
         gone = asyncio.get_running_loop().create_future()
-        poll = asyncio.create_task(reg.receive(TV, "VLC", 25, gone))
+        poll = asyncio.create_task(reg.receive(TV, "VLC", PATIENCE, gone))
         await asyncio.sleep(0)
         assert [t["listening"] for t in reg.targets(_alive)] == [True]
         gone.set_result(None)
@@ -206,14 +218,14 @@ def test_registry_a_send_that_woke_a_dead_poll_waits_for_the_next_one():
 
     async def run():
         gone = asyncio.get_running_loop().create_future()
-        dead = asyncio.create_task(reg.receive(TV, "VLC", 25, gone))
+        dead = asyncio.create_task(reg.receive(TV, "VLC", PATIENCE, gone))
         await asyncio.sleep(0)
         send = asyncio.create_task(reg.send("tv1", PLAY, "phone", _alive))
         await asyncio.sleep(0)            # the send woke the poll, which hasn't run yet
         gone.set_result(None)
         assert await dead is None
         assert not send.done()
-        got = await reg.receive(TV, "VLC", 25)     # the app is back in time
+        got = await reg.receive(TV, "VLC", PATIENCE)     # the app is back in time
         assert got["path"] == PLAY["path"]
         reg.report("tv1", got["id"], True, "")
         return await send
@@ -226,7 +238,7 @@ def test_registry_a_cancelled_poll_leaves_the_request_for_the_next_one():
     reg = play_targets.PlayTargets(Clock())
 
     async def run():
-        poll = asyncio.create_task(reg.receive(TV, "VLC", 25))
+        poll = asyncio.create_task(reg.receive(TV, "VLC", PATIENCE))
         await asyncio.sleep(0)
         send = asyncio.create_task(reg.send("tv1", PLAY, "phone", _alive))
         await asyncio.sleep(0)
@@ -348,7 +360,7 @@ def test_a_send_round_trip(env):
                            json={"path": str(env["film"]), "at": 61.5, "subtitles": "ENG",
                                  "track": 3}, headers=_key(phone))
         # Whichever comes first, the poll collects it: queued already, or woken by it.
-        got = c.get("/api/play/receive", params={"wait": 25, "player": "VLC"},
+        got = c.get("/api/play/receive", params={"wait": PATIENCE, "player": "VLC"},
                     headers=_key(tv)).json()["request"]
         assert got == {"id": got["id"], "path": str(env["film"].resolve()), "at": 61.5,
                        "subtitles": "eng", "track": 3, "from": "LineFinder on iPhone"}
@@ -374,7 +386,7 @@ def test_the_web_ui_sends_as_a_person(env):
     with ThreadPoolExecutor(1) as pool:
         sent = pool.submit(c.post, f"/api/play/targets/{tv_id}",
                            json={"path": str(env["film"])}, headers=CSRF)
-        got = c.get("/api/play/receive", params={"wait": 25},
+        got = c.get("/api/play/receive", params={"wait": PATIENCE},
                     headers=_key(tv)).json()["request"]
         assert got["from"] == "QuipClipper" and got["at"] == 0.0
         c.post(f"/api/play/receive/{got['id']}", json={"ok": False, "detail": "No VLC"},
@@ -412,7 +424,7 @@ def _asgi_poll(app, token: str, hung_up: asyncio.Event, sent: list):
     return app({"type": "http", "asgi": {"version": "3.0", "spec_version": "2.3"},
                 "http_version": "1.1", "method": "GET", "scheme": "http", "root_path": "",
                 "path": "/api/play/receive", "raw_path": b"/api/play/receive",
-                "query_string": b"wait=25&player=VLC",
+                "query_string": b"wait=%d&player=VLC" % PATIENCE,
                 "headers": [(b"host", b"testserver"), (b"x-api-key", token.encode())],
                 "client": ("127.0.0.1", 50000), "server": ("testserver", 80)}, receive, send)
 
@@ -429,7 +441,7 @@ def test_a_send_after_the_poll_hung_up_is_409_not_delivered(env):
             assert not poll.done()
             await asyncio.sleep(0)        # until the poll waits
         hung_up.set()
-        await poll                        # it ends at once, not after its 25 s
+        await poll                        # it ends by that, not by its wait running out
         assert sent == []
 
     asyncio.run(run())
@@ -478,7 +490,7 @@ def test_revoking_ends_an_open_poll_with_401(env):
     _register(c, tv)
     reg = env["app"].state.play_targets
     with ThreadPoolExecutor(1) as pool:
-        poll = pool.submit(c.get, "/api/play/receive", params={"wait": 25},
+        poll = pool.submit(c.get, "/api/play/receive", params={"wait": PATIENCE},
                            headers=_key(tv))
         # Revoking from the registry's side directly would race the poll's start; revoke
         # through the route once the poll is waiting (its waiter is set in the event loop).
