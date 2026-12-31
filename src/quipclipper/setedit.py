@@ -11,9 +11,10 @@ ported rule for rule: :func:`derive`, :func:`put`, :func:`take` and :func:`arran
 
 Every operation returns a new manifest. It changes only the fields it is about and hands
 every other one back as it came, unknown ones included (the server's rule, D-155), with
-one exception: an action tile's ``targets`` name tiles by their place in the set, so a
-change of order renumbers them (and drops a target whose tile was removed). A target in
-another hosted set names it by id (``hosted_set``, ``hosted_tile``) and stays as it is.
+two exceptions. An action tile's ``targets`` name tiles by their place in the set, so a
+change of order renumbers them (and drops a target whose tile was removed); a target in
+another hosted set names it by id (``hosted_set``, ``hosted_tile``) and stays as it is. And
+a trim start moved into a ``vamp`` cuts it there (:func:`_trim_vamp`).
 """
 
 from __future__ import annotations
@@ -32,11 +33,12 @@ MAX_SLOT = 256        # past it, a slot place is the row's end (rows.rs)
 GAIN_DB_MAX = 24.0
 FADE_MAX = 10.0
 EMOJI_MAX_CHARS = 24
+VAMP_MIN = 0.05       # seconds: LeadStinger drops a shorter vamp when it reads the set
 
 # The tile fields the editor changes, and what each takes. Each is written the way
 # LeadStinger writes it: a field at its default is left out.
 FIELDS = ("title", "emoji", "color", "trim_start", "trim_end", "volume", "muted", "gain_db",
-          "fade_in", "fade_out", "loop", "hold", "pausable", "one_shot")
+          "fade_in", "fade_out", "loop", "hold", "pausable", "one_shot", "vamp")
 
 
 class EditError(ValueError):
@@ -250,6 +252,45 @@ def _set_press(tile: dict, press: dict) -> None:
                     else "restart" if press["one_shot"] else "toggle")
 
 
+def _is_num(v) -> bool:
+    return isinstance(v, (int, float)) and not isinstance(v, bool)
+
+
+def _set_vamp(tile: dict, value: Any) -> None:
+    """The section that loops until it is let go: ``[start, end]`` seconds into the clip (or
+    ``"start,end"``), inside the trim and :data:`VAMP_MIN` long, as LeadStinger takes it.
+    None, empty or ``off``: no vamp."""
+    if value in (None, "", "off"):
+        tile.pop("vamp", None)
+        return
+    pair = value.split(",") if isinstance(value, str) else value
+    if not isinstance(pair, (list, tuple)) or len(pair) != 2:
+        raise EditError(f"vamp must be START,END in seconds (or off), not {value!r}")
+    a, b = (_num(v, 0, 1e7, "vamp") for v in pair)
+    # A trim may be finer than the millisecond these are rounded to: not out of it by that.
+    start, end = tile.get("trim_start") or 0, tile.get("trim_end")
+    if start - 0.001 < a < start:
+        a = start
+    if end is not None and end < b < end + 0.001:
+        b = end
+    if b - a < VAMP_MIN or a < start or (end is not None and b > end):
+        raise EditError(f"the vamp must lie inside the trim and last at least {VAMP_MIN} s")
+    tile["vamp"] = [a, b]
+
+
+def _trim_vamp(tile: dict) -> None:
+    """After the trim's start moved: LeadStinger drops a vamp that begins before it when it
+    reads the set, so cut the vamp there, and take it out when too little is left."""
+    vamp, start = tile.get("vamp"), tile.get("trim_start") or 0
+    if not isinstance(vamp, list) or len(vamp) != 2 or not all(map(_is_num, vamp)):
+        return
+    if vamp[0] < start:
+        if vamp[1] - start >= VAMP_MIN:
+            tile["vamp"] = [start, vamp[1]]
+        else:
+            del tile["vamp"]
+
+
 def set_field(tile: dict, field: str, value: Any) -> None:
     """Change one of :data:`FIELDS` on ``tile``, written as LeadStinger writes it."""
     if field == "title":
@@ -298,12 +339,16 @@ def set_field(tile: dict, field: str, value: Any) -> None:
         press = press_of(tile)
         press[field] = _bool(value, field)
         _set_press(tile, press)
+    elif field == "vamp":
+        _set_vamp(tile, value)
     else:
         raise EditError(f"the editor doesn't change {field!r}; one of: {', '.join(FIELDS)}")
     if field in ("trim_start", "trim_end"):
         start, end = tile.get("trim_start", 0), tile.get("trim_end")
         if end is not None and end <= start:
             raise EditError("trim_end must be after trim_start")
+    if field == "trim_start":
+        _trim_vamp(tile)
 
 
 def apply(manifest: dict, op: dict) -> dict:
@@ -410,7 +455,8 @@ unblank ROW:SLOT          take that blank slot out
 remove TILE
 set TILE FIELD=VALUE      FIELD one of title, emoji, color, trim_start, trim_end (empty:
                           the clip's end), volume (0-1), muted, gain_db (+-24), fade_in,
-                          fade_out (0-10 s), loop, hold, pausable, one_shot (on/off)
+                          fade_out (0-10 s), loop, hold, pausable, one_shot (on/off),
+                          vamp (START,END seconds into the clip, or off)
 add media/SHA.EXT [TITLE] a new tile at the end (sets.add-media first)
 file TILE media/SHA.EXT   the tile's new clip
 name NAME                 rename the set

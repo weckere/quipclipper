@@ -931,7 +931,9 @@ browser and writes it whole (`PUT …/manifest?base_revision=N`) only when you p
 changes are those of `quipclipper sets.edit` (the same operations, in `setgrid.js` and
 `setedit.py`): tile order, `rows`, `blanks`, and a tile's `title`, `emoji`, `color`,
 `trim_start`, `trim_end`, `volume`, `muted`, `gain_db`, `fade_in`, `fade_out`, `loop`, `hold`,
-`pausable`, `one_shot` and `mode` (kept as LeadStinger's older builds read it); an action
+`pausable`, `one_shot`, `mode` (kept as LeadStinger's older builds read it) and `vamp`
+(`[start, end]`, inside the trim and at least 0.05 s long, else LeadStinger drops it; a
+`trim_start` moved into it cuts it); an action
 tile's `targets` in the set itself are renumbered when tiles move. Every other field is sent
 back as it came, links to other sets included.
 

@@ -1169,8 +1169,10 @@ way LeadStinger arranges its own board, without a model of a tile:
 - *Operations on the manifest as read.* Each change (move, blank, unblank, remove, set a
   field, add, a new clip, rename) is a pure function from manifest to manifest that touches
   only its own fields, written as LeadStinger writes them (a default is left out); every
-  other field goes back as it came. One exception: an action tile's `targets` in its own set
-  name tiles by place, so they are renumbered when tiles move.
+  other field goes back as it came. Two exceptions: an action tile's `targets` in its own set
+  name tiles by place, so they are renumbered when tiles move; and a trim start moved into a
+  `vamp` cuts the vamp there, because LeadStinger drops a vamp that begins before the trim
+  when it reads the set.
 - *Pads are dragged by pointer events.* The browser's own drag and drop never starts from a
   touch, so mouse, pen and finger share one path, and `setgrid.js` `dropAt` turns a point on
   the drawn board into a place (a pure function, tested under node). A mouse drags after a

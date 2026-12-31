@@ -441,11 +441,17 @@ narrow pad, so its longest word fits on one line.
   **Loop** and **Muted**. **Replace clip…** gives the pad another audio file and keeps the
   rest; **Remove pad** takes it out. **Add pads…** adds one pad for each audio file you pick
   (FLAC, WAV, AIFF, Ogg, MP3, M4A), at the end of the set.
+- **Vamp.** A section that loops until the pad is pressed again, then plays on to the end.
+  Tick **Loop a section until let go**: it starts as the middle third of what plays; drag the
+  violet handles at the top of the waveform, use the arrow keys on them, or type its start and
+  end. It lies inside the trim and lasts at least 0.05 s. Moving the trim's start into the vamp
+  cuts the vamp there, and past it takes the vamp out (LeadStinger would drop it otherwise).
 - **Audition.** **Play** (or Space on the board, or a double-click) plays the pad as
   LeadStinger would: from its trim start to its trim end, at its volume and gain, with its
-  fades, looping when it loops. Play again to stop.
+  fades, looping when it loops. Play again to stop. A vamp loops until **Play on**, beside its
+  times, lets it go.
 - **Everything else is kept.** Settings the editor doesn't show (hotkeys, cues and
-  subtitles, vamp, markers, actions, outputs and sends, OSC and MIDI messages, pictures, notes
+  subtitles, markers, actions, outputs and sends, OSC and MIDI messages, pictures, notes
   and any field a newer LeadStinger adds) go back exactly as they were; the inspector lists
   the ones a pad has. Change them in LeadStinger. An action pad that targets other pads keeps
   pointing at the same pads when you move them, also when they are in another set kept here;
@@ -486,7 +492,7 @@ new last row); a place is counted with the moved pad already taken out of its sl
 `blank ROW:SLOT` and `unblank ROW:SLOT` add and remove blank slots, `remove TILE` removes a
 pad, `set TILE FIELD=VALUE` sets `title`, `emoji`, `color`, `trim_start`, `trim_end` (empty:
 the clip's end), `volume` (0–1), `muted`, `gain_db`, `fade_in`, `fade_out`, `loop`, `hold`,
-`pausable` or `one_shot` (on/off), `add` and `file` name a clip `sets.add-media` uploaded,
+`pausable` or `one_shot` (on/off), or `vamp` (`START,END` in seconds, or `off`), `add` and `file` name a clip `sets.add-media` uploaded,
 and `name NAME` renames the set. A set changed since `sets.edit` read it is refused (`409`).
 
 ### Settings

@@ -6,10 +6,11 @@
 // `blanks` ([row, slot] of each blank slot) give the grid's shape and `columns` the row
 // size new tiles fill: LeadStinger's src/rows.rs, ported rule for rule (derive, put, take,
 // arrange). Every operation returns a new manifest and changes only the fields it is
-// about; every other field, unknown ones included, goes back as it came (D-155). The one
-// exception: an action tile's `targets` name tiles by their place, so a change of order
-// renumbers them (and drops a target whose tile was removed). A target in another hosted
-// set names it by id (`hosted_set`, `hosted_tile`) and stays as it is.
+// about; every other field, unknown ones included, goes back as it came (D-155). Two
+// exceptions: an action tile's `targets` name tiles by their place, so a change of order
+// renumbers them (and drops a target whose tile was removed; a target in another hosted set
+// names it by id, `hosted_set` and `hosted_tile`, and stays as it is), and a trim start moved
+// into a `vamp` cuts it there (trimVamp).
 (function (root) {
   "use strict";
 
@@ -29,8 +30,9 @@
   const GAIN_DB_MAX = 24;
   const FADE_MAX = 10;
   const EMOJI_MAX_CHARS = 24;
+  const VAMP_MIN = 0.05;  // seconds: LeadStinger drops a shorter vamp when it reads the set
   const FIELDS = ["title", "emoji", "color", "trim_start", "trim_end", "volume", "muted",
-    "gain_db", "fade_in", "fade_out", "loop", "hold", "pausable", "one_shot"];
+    "gain_db", "fade_in", "fade_out", "loop", "hold", "pausable", "one_shot", "vamp"];
 
   class EditError extends Error {}
 
@@ -226,6 +228,37 @@
     tile.mode = press.hold ? "hold" : press.pausable ? "pause" : press.one_shot ? "restart" : "toggle";
   }
 
+  const isNum = (v) => typeof v === "number" && Number.isFinite(v);
+
+  /** The section that loops until it is let go: [start, end] seconds into the clip (or
+   *  "start,end"), inside the trim and VAMP_MIN long, as LeadStinger takes it. null, empty
+   *  or "off": no vamp. */
+  function setVamp(tile, value) {
+    if (value == null || value === "" || value === "off") { delete tile.vamp; return; }
+    const pair = typeof value === "string" ? value.split(",") : value;
+    if (!Array.isArray(pair) || pair.length !== 2) {
+      throw new EditError(`vamp must be START,END in seconds (or off), not ${JSON.stringify(value)}`);
+    }
+    let [a, b] = pair.map((v) => num(v, 0, 1e7, "vamp"));
+    // A trim may be finer than the millisecond these are rounded to: not out of it by that.
+    const start = tile.trim_start || 0, end = tile.trim_end ?? null;
+    if (start - 0.001 < a && a < start) a = start;
+    if (end !== null && end < b && b < end + 0.001) b = end;
+    if (b - a < VAMP_MIN || a < start || (end !== null && b > end)) {
+      throw new EditError(`the vamp must lie inside the trim and last at least ${VAMP_MIN} s`);
+    }
+    tile.vamp = [a, b];
+  }
+
+  /** After the trim's start moved: LeadStinger drops a vamp that begins before it when it
+   *  reads the set, so cut the vamp there, and take it out when too little is left. */
+  function trimVamp(tile) {
+    const { vamp } = tile, start = tile.trim_start || 0;
+    if (!Array.isArray(vamp) || vamp.length !== 2 || !vamp.every(isNum) || vamp[0] >= start) return;
+    if (vamp[1] - start >= VAMP_MIN) tile.vamp = [start, vamp[1]];
+    else delete tile.vamp;
+  }
+
   function setField(tile, field, value) {
     const orDelete = (k, v) => { if (v) tile[k] = v; else delete tile[k]; };
     switch (field) {
@@ -264,6 +297,9 @@
         setPress(tile, press);
         break;
       }
+      case "vamp":
+        setVamp(tile, value);
+        break;
       default:
         throw new EditError(`the editor doesn't change ${JSON.stringify(field)}; one of: ${FIELDS.join(", ")}`);
     }
@@ -271,6 +307,7 @@
       const start = tile.trim_start || 0;
       if (tile.trim_end != null && tile.trim_end <= start) throw new EditError("trim_end must be after trim_start");
     }
+    if (field === "trim_start") trimVamp(tile);
   }
 
   const clone = (v) => JSON.parse(JSON.stringify(v));
@@ -458,6 +495,24 @@
     return [start, end];
   }
 
+  /** The vamp a clip of `duration` seconds plays: its part inside the trim, or null when it
+   *  has none or that part is too short (LeadStinger's vamp_range). */
+  function vampOf(tile, duration) {
+    const v = tile.vamp;
+    if (!Array.isArray(v) || v.length !== 2 || !v.every(isNum)) return null;
+    const [start, end0] = trimOf(tile);
+    const end = Math.min(end0 ?? duration, duration);
+    const [a, b] = v.map((x) => Math.min(Math.max(x, start), end));
+    return b - a >= VAMP_MIN ? [a, b] : null;
+  }
+
+  /** Where in the clip playback is, `elapsed` seconds after it began at `from`, wrapping in
+   *  the section `loop` ([start, end], or null). */
+  function playPos(from, elapsed, loop) {
+    const at = from + Math.max(elapsed, 0);
+    return loop && at >= loop[1] ? loop[0] + ((at - loop[1]) % (loop[1] - loop[0])) : at;
+  }
+
   /** What an action tile acts on, one phrase per target, for the inspector. `links` is
    *  the server's report of the targets in other hosted sets (GET /api/sets/{id}). */
   function targetNames(tile, tiles, links) {
@@ -481,9 +536,10 @@
   }
 
   const api = {
-    COLORS, COLOR_FILL, FIELDS, DEFAULT_COLUMNS, GAIN_DB_MAX, FADE_MAX, EditError,
+    COLORS, COLOR_FILL, FIELDS, DEFAULT_COLUMNS, GAIN_DB_MAX, FADE_MAX, VAMP_MIN, EditError,
     derive, put, find, take, gridOf, columnsOf, arrange, apply, pressOf, rowMove,
-    placeAfterTake, dropAt, staysPut, titleSize, trimOf, targetNames,
+    placeAfterTake, dropAt, staysPut, titleSize, trimOf, vampOf, playPos,
+    targetNames,
   };
   if (typeof module !== "undefined" && module.exports) module.exports = api;
   else root.SetGrid = api;

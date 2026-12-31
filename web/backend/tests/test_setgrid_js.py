@@ -92,7 +92,8 @@ _VALUES = {"title": ["Red Alert", "", "x" * 300], "emoji": ["🖖", " ", ""],
            "trim_end": [None, 2.0005, "3", 0.1], "volume": [0, 0.7777, 2, "x"],
            "muted": [True, "off"], "gain_db": [-30, 3.3, 0], "fade_in": [0, 0.5, 12],
            "fade_out": [1, 0], "loop": [True, False, "on"], "hold": [True, "off"],
-           "pausable": [True, False], "one_shot": ["yes", "no"]}
+           "pausable": [True, False], "one_shot": ["yes", "no"],
+           "vamp": [[0.5, 1.75], "0.25,0.3", [1.1, 1.15], "off", None, [3, 1], "x", [0, 2.0004]]}
 
 
 def _op(rng: random.Random, n: int) -> dict:
@@ -298,3 +299,38 @@ def test_every_pad_colour_and_the_cli_agree_and_black_reads_on_each():
     # The pads are lettered in black (styles.css --pad-ink): WCAG AA for text on each fill.
     low = {c: round((_luminance(f) + 0.05) / 0.05, 2) for c, f in fills.items()}
     assert min(low.values()) >= 4.5, low
+
+
+def _call(calls: list) -> list:
+    """The results of setgrid.js functions: ``calls`` is ``[[name, *args], ...]``."""
+    script = ("const G = require(process.argv[1]); const calls = JSON.parse(process.argv[2]);"
+              "process.stdout.write(JSON.stringify(calls.map(([f, ...a]) => G[f](...a) ?? null)));")
+    proc = subprocess.run([NODE, "-e", script, str(FRONTEND / "setgrid.js"), json.dumps(calls)],
+                          capture_output=True, text=True, timeout=PATIENCE)
+    assert proc.returncode == 0, proc.stderr
+    return json.loads(proc.stdout)
+
+
+@needs_frontend
+@needs_node
+def test_the_vamp_that_plays_is_its_part_inside_the_trim():
+    assert _call([
+        ["vampOf", {"vamp": [1, 2]}, 10],
+        ["vampOf", {"vamp": [1, 2], "trim_start": 1.5}, 10],
+        ["vampOf", {"vamp": [1, 2], "trim_end": 1.25}, 10],
+        ["vampOf", {"vamp": [1, 2]}, 1.5],            # a shorter clip
+        ["vampOf", {"vamp": [1, 2], "trim_end": 1.01}, 10],
+        ["vampOf", {"vamp": "x"}, 10], ["vampOf", {}, 10],
+    ]) == [[1, 2], [1.5, 2], [1, 1.25], [1, 1.5], None, None, None]
+
+
+@needs_frontend
+@needs_node
+def test_where_playback_is_in_a_loop():
+    assert _call([
+        ["playPos", 0.5, 0.25, None], ["playPos", 0.5, -1, None],
+        ["playPos", 0, 1.5, [1, 2]],     # into the vamp
+        ["playPos", 0, 2.25, [1, 2]],    # round once
+        ["playPos", 0, 5, [1, 2]],       # exactly round
+        ["playPos", 1.5, 1, [1, 2]],
+    ]) == [0.75, 0.5, 1.5, 1.25, 1, 1.5]

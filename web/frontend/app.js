@@ -8273,7 +8273,7 @@ function setsSlotLabel(r, a) { return `row ${r + 1}, slot ${a + 1}`; }
 function setsPadCell(tile, i, r, a) {
   const color = SG.COLORS.includes(tile.color) ? tile.color : "blue";
   const selected = setEd.sel && setEd.sel.kind === "pad" && setEd.sel.tile === i;
-  const flags = [tile.loop && "loop", SG.pressOf(tile).hold && "hold", tile.muted && "muted",
+  const flags = [tile.loop && "loop", SG.pressOf(tile).hold && "hold", tile.muted && "muted", tile.vamp && "vamp",
     (tile.trim_start || tile.trim_end != null) && "trimmed"].filter(Boolean);
   const cell = el("div", {
     className: "pad" + (selected ? " selected" : "") + (tile.file ? "" : " action"),
@@ -8756,7 +8756,7 @@ $("set-conflict-keep").onclick = () => { $("set-conflict").hidden = true; $("set
 // --- the inspector -----------------------------------------------------------------------
 
 const PAD_KNOWN = new Set(["file", "title", "emoji", "color", "mode", "hold", "pausable", "one_shot",
-  "loop", "volume", "muted", "gain_db", "fade_in", "fade_out", "trim_start", "trim_end", "hosted_id"]);
+  "loop", "volume", "muted", "gain_db", "fade_in", "fade_out", "trim_start", "trim_end", "vamp", "hosted_id"]);
 
 function setsInspector() {
   const sel = setEd.sel;
@@ -8784,6 +8784,7 @@ function setsInspector() {
   $("pad-one-shot").checked = press.one_shot;
   $("pad-loop").checked = !!t.loop;
   $("pad-muted").checked = !!t.muted;
+  setsVampFields(t);
   for (const c of $("pad-colors").children) {
     const on = c.dataset.color === (t.color || "blue");
     c.setAttribute("aria-checked", on ? "true" : "false");
@@ -8799,6 +8800,42 @@ function setsInspector() {
     if (n.id !== "pad-play") n.disabled = setEd.locked;
   }
   setsWave(t);
+}
+
+function setsVampFields(t, typed = false) {
+  const vamp = Array.isArray(t.vamp) ? t.vamp : null;
+  $("pad-vamp").checked = !!vamp;
+  $("pad-vamp-times").hidden = !vamp;
+  ["pad-vamp-start-in", "pad-vamp-end-in"].forEach((id, k) => {
+    if (typed || document.activeElement !== $(id)) $(id).value = vamp ? vamp[k] : "";
+  });
+  setsPlayOnState();
+}
+
+/** Play on is there to press only while the selected pad is looping its vamp. */
+function setsPlayOnState() {
+  $("pad-play-on").disabled = !(setsAud.node && setsAud.vamping && setEd.sel && setEd.sel.kind === "pad" && setEd.sel.tile === setsAud.tile);
+}
+
+/** Turning the vamp on starts it as LeadStinger does, with the middle third of what plays. */
+$("pad-vamp").onchange = async () => {
+  const i = setEd.sel.tile, t = theSet().tiles[i];
+  if (!$("pad-vamp").checked) { setsField("vamp", ""); return; }
+  let dur;
+  try {
+    dur = (await setsBuffer(t.file)).duration;
+  } catch { dur = null; }
+  if (!setEd.sel || setEd.sel.tile !== i || theSet().tiles[i] !== t) return;  // moved on meanwhile
+  const [start, end0] = SG.trimOf(t);
+  const end = end0 ?? dur;
+  if (end === null) { setsError("This browser can't decode this clip: set the trim's end first."); setsInspector(); return; }
+  setsField("vamp", [start + (end - start) / 3, start + 2 * (end - start) / 3]);
+};
+for (const id of ["pad-vamp-start-in", "pad-vamp-end-in"]) {
+  $(id).addEventListener("change", () => {
+    setsField("vamp", [$("pad-vamp-start-in").value.trim(), $("pad-vamp-end-in").value.trim()]);
+    setsVampFields(theSet().tiles[setEd.sel.tile], true);  // what it is now, also when that was refused
+  });
 }
 
 function setsOutputs() {
@@ -8830,7 +8867,7 @@ $("pad-colors").addEventListener("keydown", (e) => {
 
 const FIELD_WORDS = { title: "title", emoji: "emoji", color: "colour", trim_start: "trim start", trim_end: "trim end",
   volume: "volume", gain_db: "gain", fade_in: "fade in", fade_out: "fade out", hold: "hold", pausable: "pausable",
-  one_shot: "one shot", loop: "loop", muted: "muted" };
+  one_shot: "one shot", loop: "loop", muted: "muted", vamp: "vamp" };
 
 function setsField(field, value) {
   if (!setEd.sel || setEd.sel.kind !== "pad") return;
@@ -8846,8 +8883,10 @@ function setsField(field, value) {
     return;
   }
   if (JSON.stringify(next.sets[0].tiles[i]) === before) return;  // nothing changed
+  const vamp = theSet().tiles[i].vamp;
   setsDo({ op: "set", tile: i, field, value }, `${FIELD_WORDS[field]} of “${name}”`);
-  if (field.startsWith("trim") || field.startsWith("fade") || field === "volume" || field === "gain_db" || field === "muted") {
+  if (field === "trim_start" && vamp && !theSet().tiles[i].vamp) announce("The vamp was before the new start: it's taken out. Undo brings it back.");
+  if (field.startsWith("trim") || field === "vamp" || field.startsWith("fade") || field === "volume" || field === "gain_db" || field === "muted") {
     if (setsAud.tile === i && setsAud.node) setsAudition(i, { restart: true });
   }
 }
@@ -8867,6 +8906,7 @@ async function setsWave(tile) {
   const box = $("pad-wave");
   if (!tile || !tile.file) { box.hidden = !tile; return; }
   box.hidden = false;
+  if (box.dataset.file !== tile.file) { box.dataset.file = tile.file; delete box.dataset.duration; }  // not the last clip's
   const ctx = canvas.getContext("2d");
   const w = canvas.clientWidth || 300, h = canvas.clientHeight || 72;
   const dpr = window.devicePixelRatio || 1;
@@ -8881,6 +8921,7 @@ async function setsWave(tile) {
   setsHandle($("pad-trim-start"), set0, known, 0, known);
   setsHandle($("pad-trim-end"), known, known, set0, known);
   if (set1 === null) $("pad-trim-end").setAttribute("aria-valuetext", "The clip's end");
+  setsVampHandles(SG.vampOf(tile, known), known, set0, known);
   let buf;
   try {
     buf = await setsBuffer(tile.file);
@@ -8914,37 +8955,51 @@ async function setsWave(tile) {
   ctx.fillRect(0, 0, (start / dur) * w, h);
   ctx.fillRect((end / dur) * w, 0, w - (end / dur) * w, h);
   ctx.globalAlpha = 1;
-  setsHandle($("pad-trim-start"), start, dur, 0, end);
-  setsHandle($("pad-trim-end"), end, dur, start, dur);
+  const vamp = SG.vampOf(tile, dur);
+  if (vamp) {
+    ctx.fillStyle = style.getPropertyValue("--machine-soft").trim();
+    ctx.fillRect((vamp[0] / dur) * w, 0, ((vamp[1] - vamp[0]) / dur) * w, h);
+  }
+  setsHandle($("pad-trim-start"), start, dur, 0, end - TRIM_GAP);
+  setsHandle($("pad-trim-end"), end, dur, start + TRIM_GAP, dur);
+  setsVampHandles(vamp, dur, start, end);
+}
+
+const TRIM_GAP = 0.01;                   // seconds the trim's handles stay apart
+const VAMP_GAP = SG.VAMP_MIN + 0.001;  // and the vamp's: over its least, whatever the rounding
+
+function setsVampHandles(vamp, dur, start, end) {
+  $("pad-vamp-start").hidden = $("pad-vamp-end").hidden = !vamp;
+  if (!vamp) return;
+  setsHandle($("pad-vamp-start"), vamp[0], dur, start, vamp[1] - VAMP_GAP);
+  setsHandle($("pad-vamp-end"), vamp[1], dur, vamp[0] + VAMP_GAP, end);
 }
 
 const fmtTrimTime = (s) => (s >= 60 ? `${Math.floor(s / 60)}:${(s % 60).toFixed(2).padStart(5, "0")}` : `${s.toFixed(2)} s`);
 
+/** Place a slider on the waveform: at `v` seconds of `dur`, to move between `lo` and `hi`. */
 function setsHandle(node, v, dur, lo, hi) {
+  hi = Math.max(hi, lo);
   node.style.left = `${(v / dur) * 100}%`;
+  Object.assign(node.dataset, { at: v, lo, hi });
   node.setAttribute("aria-valuemin", lo.toFixed(2));
   node.setAttribute("aria-valuemax", hi.toFixed(2));
   node.setAttribute("aria-valuenow", v.toFixed(2));
   node.setAttribute("aria-valuetext", fmtTrimTime(v));
 }
 
-for (const [id, field] of [["pad-trim-start", "trim_start"], ["pad-trim-end", "trim_end"]]) {
-  const node = $(id);
+/** Let a slider on the waveform be dragged and moved with the arrow keys, inside the limits
+ *  setsHandle gave it; `commit(seconds)` writes where it was put. */
+function setsWaveSlider(node, commit) {
+  const within = (v) => +Math.min(Math.max(v, +node.dataset.lo), +node.dataset.hi).toFixed(3);
   node.addEventListener("keydown", (e) => {
-    const dur = +$("pad-wave").dataset.duration;
-    if (!dur || setEd.locked) return;
+    if (!$("pad-wave").dataset.duration || setEd.locked) return;
     const step = { ArrowLeft: -1, ArrowDown: -1, ArrowRight: 1, ArrowUp: 1, PageDown: -10, PageUp: 10 }[e.key];
     if (!step && e.key !== "Home" && e.key !== "End") return;
     e.preventDefault();
-    const t = theSet().tiles[setEd.sel.tile];
-    const [start, end0] = SG.trimOf(t);
-    const cur = field === "trim_start" ? start : end0 ?? dur;
-    let v = e.key === "Home" ? +node.getAttribute("aria-valuemin") : e.key === "End" ? +node.getAttribute("aria-valuemax")
-      : cur + step * (e.shiftKey ? 0.1 : 0.01);
-    v = Math.min(Math.max(v, +node.getAttribute("aria-valuemin")), +node.getAttribute("aria-valuemax"));
-    if (field === "trim_end" && v >= dur - 0.0005) setsField("trim_end", "");
-    else setsField(field, +v.toFixed(3));
-    $(id).focus();
+    commit(within(e.key === "Home" ? -Infinity : e.key === "End" ? Infinity
+      : +node.dataset.at + step * (e.shiftKey ? 0.1 : 0.01)));
+    node.focus();
   });
   node.addEventListener("pointerdown", (e) => {
     const dur = +$("pad-wave").dataset.duration;
@@ -8952,24 +9007,25 @@ for (const [id, field] of [["pad-trim-start", "trim_start"], ["pad-trim-end", "t
     e.preventDefault();
     node.setPointerCapture(e.pointerId);
     const rect = $("pad-wave").getBoundingClientRect();
-    const at = (ev) => Math.min(Math.max((ev.clientX - rect.left) / rect.width, 0), 1) * dur;
+    const at = (ev) => within(((ev.clientX - rect.left) / rect.width) * dur);
     const move = (ev) => { node.style.left = `${(at(ev) / dur) * 100}%`; };
-    const up = (ev) => {
+    const done = (ev) => {
       node.removeEventListener("pointermove", move);
-      node.removeEventListener("pointerup", up);
-      const t = theSet().tiles[setEd.sel.tile];
-      const [start, end0] = SG.trimOf(t);
-      let v = at(ev);
-      if (field === "trim_start") v = Math.min(v, (end0 ?? dur) - 0.01);
-      else v = Math.max(v, start + 0.01);
-      if (field === "trim_end" && v >= dur - 0.0005) setsField("trim_end", "");
-      else setsField(field, +v.toFixed(3));
+      node.removeEventListener("pointerup", done);
+      node.removeEventListener("pointercancel", done);
+      if (ev.type === "pointercancel") { setsInspector(); return; }
+      commit(at(ev));
       node.focus();
     };
     node.addEventListener("pointermove", move);
-    node.addEventListener("pointerup", up);
+    node.addEventListener("pointerup", done);
+    node.addEventListener("pointercancel", done);
   });
 }
+setsWaveSlider($("pad-trim-start"), (v) => setsField("trim_start", v));
+setsWaveSlider($("pad-trim-end"), (v) => setsField("trim_end", v >= +$("pad-wave").dataset.duration - 0.0005 ? "" : v));
+setsWaveSlider($("pad-vamp-start"), (v) => setsField("vamp", [v, +$("pad-vamp-end").dataset.at]));
+setsWaveSlider($("pad-vamp-end"), (v) => setsField("vamp", [+$("pad-vamp-start").dataset.at, v]));
 new ResizeObserver(() => {
   if (currentView === "sets" && setEd.sel && setEd.sel.kind === "pad") setsWave(theSet().tiles[setEd.sel.tile]);
 }).observe($("pad-wave"));
@@ -8977,9 +9033,12 @@ new ResizeObserver(() => {
 // --- audition (Web Audio) ----------------------------------------------------------------
 // A pad plays as LeadStinger plays it: its trim, its volume (and mute) with the gain on top,
 // fades in and out with LeadStinger's default curve (gentle: gain follows t²), looped when
-// it loops. Media names never change what they hold, so decoded clips are kept by name.
+// it loops. A vamp loops until Play on lets it go. Media names never change what they hold,
+// so decoded clips are kept by name.
 
-const setsAud = { ctx: null, node: null, gain: null, tile: null, started: 0, start: 0, end: 0, raf: 0 };
+// `from` is where in the clip it was at the context's time `since`, wrapping in `loop`.
+const setsAud = { ctx: null, node: null, gain: null, tile: null, from: 0, since: 0, loop: null, end: 0,
+  level: 0, fadeOut: 0, vamping: false, raf: 0 };
 const setsBuffers = new Map();  // media name -> Promise<AudioBuffer>
 
 function setsAudioCtx() {
@@ -9005,6 +9064,8 @@ function setsAuditionStop() {
     try { setsAud.node.onended = null; setsAud.node.stop(); } catch {}
   }
   setsAud.node = null;
+  setsAud.vamping = false;
+  setsPlayOnState();
   cancelAnimationFrame(setsAud.raf);
   const was = setsAud.tile;
   setsAud.tile = null;
@@ -9017,6 +9078,30 @@ const GENTLE = (rising) => Float32Array.from({ length: 64 }, (_, k) => {
   const x = k / 63;
   return rising ? x * x : (1 - x) * (1 - x);
 });
+
+/** Where in the clip the pad playing is, in seconds. */
+const setsPlayingAt = () => Math.min(SG.playPos(setsAud.from, setsAud.ctx.currentTime - setsAud.since, setsAud.loop), setsAud.end);
+
+/** Nothing loops any more: from `now` it plays to the trim's end, fading out into it. */
+function setsPlayOut(now) {
+  const stop = now + setsAud.end - setsAud.from;
+  const fade = Math.max(stop - setsAud.fadeOut, setsAud.faded, now);  // after the fade in
+  if (stop - fade > 0.005) setsAud.gain.gain.setValueCurveAtTime(GENTLE(false).map((v) => v * setsAud.level), fade, stop - fade);
+  setsAud.node.stop(stop);
+}
+
+/** Let the vamp go: on to the end, or round the whole trim when the pad loops. */
+function setsPlayOn() {
+  if (!setsAud.node || !setsAud.vamping) return;
+  const now = setsAud.ctx.currentTime;
+  Object.assign(setsAud, { from: setsPlayingAt(), since: now, loop: setsAud.after, vamping: false });
+  if (setsAud.loop) [setsAud.node.loopStart, setsAud.node.loopEnd] = setsAud.loop;
+  else { setsAud.node.loop = false; setsPlayOut(now); }
+  setsPlayOnState();
+  $("pad-play").focus();  // Play on is disabled now
+  announce("Playing on.");
+}
+$("pad-play-on").onclick = setsPlayOn;
 
 async function setsAudition(i, { restart = false } = {}) {
   if (setsAud.tile === i && setsAud.node && !restart) { setsAuditionStop(); announce("Stopped."); return; }
@@ -9045,23 +9130,24 @@ async function setsAudition(i, { restart = false } = {}) {
   const fin = Math.min(t.fade_in || 0, len / 2), fout = Math.min(t.fade_out || 0, len / 2);
   gain.gain.setValueAtTime(fin ? 0 : level, now);
   if (fin) gain.gain.setValueCurveAtTime(GENTLE(true).map((v) => v * level), now, fin);
-  if (t.loop) {
+  const vamp = SG.vampOf(t, buf.duration);
+  const loop = vamp || (t.loop ? [start, end] : null);
+  if (loop) {
     src.loop = true;
-    src.loopStart = start;
-    src.loopEnd = end;
-    src.start(now, start);
-  } else {
-    if (fout) gain.gain.setValueCurveAtTime(GENTLE(false).map((v) => v * level), now + len - fout, fout);
-    src.start(now, start, len);
+    [src.loopStart, src.loopEnd] = loop;
   }
-  Object.assign(setsAud, { node: src, gain, tile: i, started: now, start, end });
+  src.start(now, start);
+  Object.assign(setsAud, { node: src, gain, tile: i, from: start, since: now, loop, end, level, fadeOut: fout,
+    faded: fin ? now + fin + 0.001 : now, after: t.loop ? [start, end] : null, vamping: !!vamp });
+  if (!loop) setsPlayOut(now);
+  setsPlayOnState();
   src.onended = () => { if (setsAud.node === src) setsAuditionStop(); };
   const cell = $("set-board").querySelector(`.pad[data-row="${(SG.find(SG.gridOf(theSet()), i) || [])[0]}"][data-at="${(SG.find(SG.gridOf(theSet()), i) || [])[1]}"]`);
   if (cell) cell.classList.add("playing");
   if (setEd.sel && setEd.sel.kind === "pad" && setEd.sel.tile === i) $("pad-play").textContent = "Stop";
   const tick = () => {
     if (setsAud.node !== src) return;
-    const pos = ((ctx.currentTime - now) % len + len) % len;
+    const pos = setsPlayingAt() - start;
     const dur = +$("pad-wave").dataset.duration;
     const head = $("pad-playhead");
     if (dur && setEd.sel && setEd.sel.kind === "pad" && setEd.sel.tile === i) {

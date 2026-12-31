@@ -218,3 +218,40 @@ def test_the_cli_spelling(text, op):
 def test_bad_cli_operations_say_how_to_write_them(text):
     with pytest.raises(se.EditError):
         se.parse_op(text)
+
+
+def one_tile(**fields) -> dict:
+    m = board([1])
+    m["sets"][0]["tiles"][0].update(fields)
+    return m
+
+
+def set_on(m: dict, field: str, value) -> dict:
+    """Tile 0 after the editor sets ``field``."""
+    return se.apply(m, {"op": "set", "tile": 0, "field": field, "value": value})["sets"][0]["tiles"][0]
+
+
+def test_a_vamp_is_a_pair_inside_the_trim():
+    m = one_tile(trim_start=0.5, trim_end=4)
+    assert set_on(m, "vamp", [1, 2.5])["vamp"] == [1, 2.5]
+    assert set_on(m, "vamp", "1, 2.5")["vamp"] == [1, 2.5]      # the CLI's spelling
+    assert set_on(m, "vamp", "0.5,4")["vamp"] == [0.5, 4]       # the whole trim
+    for bad in ([0.4, 2], [1, 4.1], [2, 1], [1, 1.049], [1.1, 1.15], [1], "1", "1,2,3", ["a", 2], 3):
+        # 1.15 - 1.1 is a hair under 0.05, and LeadStinger drops such a vamp.
+        with pytest.raises(se.EditError):
+            set_on(m, "vamp", bad)
+    for off in (None, "", "off"):
+        assert "vamp" not in set_on(one_tile(vamp=[1, 2]), "vamp", off)
+    # A trim finer than a millisecond doesn't put a vamp at its edge outside it.
+    fine = one_tile(trim_start=0.50049, trim_end=3.99951)
+    assert set_on(fine, "vamp", [0.50049, 3.99951])["vamp"] == [0.50049, 3.99951]
+
+
+def test_moving_the_trims_start_cuts_a_vamp_leadstinger_would_drop():
+    m = one_tile(vamp=[1.0, 2.0])
+    assert set_on(m, "trim_start", 0.5)["vamp"] == [1.0, 2.0]
+    assert set_on(m, "trim_start", 1.5)["vamp"] == [1.5, 2.0]
+    assert "vamp" not in set_on(m, "trim_start", 1.96)
+    assert set_on(m, "trim_end", 1.5)["vamp"] == [1.0, 2.0]    # it plays the part inside
+    odd = one_tile(vamp={"future": 1})
+    assert set_on(odd, "trim_start", 1.5)["vamp"] == {"future": 1}

@@ -1475,6 +1475,11 @@ h3.set-label { margin-top: 0; }
   content: ""; position: absolute; top: 0; bottom: 0; left: 10px; width: 4px; border-radius: 2px; background: var(--accent);
 }
 .trim-handle:focus-visible { outline-offset: -2px; }
+/* The vamp's handles are in the wave's upper third, where they stay clear of the trim's. */
+.trim-handle.vamp { bottom: auto; height: 28px; z-index: 1; }
+.trim-handle.vamp::before { background: var(--machine); }
+.pad-vamp-times { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 0.4rem; font-size: 0.88rem; }
+.pad-vamp-times input { width: 5.5rem; }
 .pad-playhead { position: absolute; top: 0; bottom: 0; width: 2px; margin-left: -1px; background: var(--playhead); pointer-events: none; }
 .pad-grid { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 0.45rem 0.7rem; align-items: center; font-size: 0.88rem; }
 .pad-grid input[type="text"], .pad-grid input[type="number"] { width: 100%; min-width: 0; }

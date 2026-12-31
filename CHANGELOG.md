@@ -146,6 +146,10 @@ Every commit on `dev` that changes behaviour adds a line under **Unreleased**;
   target stays and the set editor says so (`links` in `GET /api/sets/{id}`). **With linked
   sets** beside Download (`sets.download --linked`, `?linked=true`) writes a set and every
   set its actions reach into as one `.lsset`, whose actions work in LeadStinger.
+- **The set editor edits a pad's vamp**, the section that loops until the pad is pressed again:
+  on the waveform (drag or arrow keys) or by typing its times, and Play vamps until **Play on**
+  lets it go. CLI: `sets.edit SET -o "set 0 vamp=1.5,3"` (or `off`). Moving a trim's start
+  into a vamp now cuts the vamp there, where LeadStinger dropped it.
 
 ## [0.12.0] - 2026-12-11
 

@@ -905,7 +905,7 @@ COMMANDS: tuple[Command, ...] = (
             destructive=True, ui="Set editor ▸ Save"),
     Command("sets.edit", "Change a hosted set as the web editor does: arrange its pads "
             "(move, blank, unblank, remove), set a pad's title, emoji, colour, trim, volume, "
-            "gain, fades, loop and press options, add a pad or give one a new clip, rename "
+            "gain, fades, loop, press options and vamp, add a pad or give one a new clip, rename "
             "it. Reads the set, applies each --op in order and writes the whole manifest "
             "back (409 when it changed since). Every field it doesn't change is kept. "
             "Operations: move TILE slot|gap ROW:SLOT, move TILE row ROW, blank ROW:SLOT, "
