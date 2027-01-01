@@ -43,7 +43,7 @@ mkvmerge. QuipClipper is a **self-hosted web app** over your own media folders, 
   intact) or a frame-exact H.264 re-encode (Intel Quick Sync when present), with the
   subtitles burned into the picture if you like; full-mix
   WAV/FLAC; surround split into channel groups (just the centre channel, say); GIFs from
-  the CLI. Clips are filed by a name template you choose.
+  the CLI; a still frame as PNG or JPEG, with its line on it if you like. Clips are filed by a name template you choose.
 - **Bookmarks and batches:** save lines as bookmarks, then clip or export many at once
   from search results, bookmarks or the clips library.
 - **Links to every view:** each folder, search and moment has its own URL, so Back and

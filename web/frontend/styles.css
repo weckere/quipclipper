@@ -460,6 +460,8 @@ input[type="checkbox"].switch:disabled { cursor: default; }
 .clip-format-label select { margin-top: 0; font-size: 0.82rem; }
 /* Exact (re-encode) in the clip options: the same size and colour as Before / After / Format. */
 .clip-options .checkbox-label { font-size: 0.8rem; color: var(--dim); }
+.still-opt { display: inline-flex; align-items: center; gap: 0.4rem; }
+.still-opt[hidden] { display: none; }  /* .video-only-opt hides it for audio files */
 .clip-btn[disabled] { opacity: 0.45; cursor: default; }
 
 /* Clip name row (range + B9 name template), under the Marks header. */
@@ -1196,6 +1198,7 @@ footer { padding: 2rem 1.25rem; font-size: 0.8rem; }
 .bm-browser-group + .bm-browser-item { border-top: none; }
 .bm-browser-item .bm-buffer input { width: 3.4rem; }
 .clip-name { font-family: var(--font-mono); font-size: 0.88rem; }
+.still-open { color: inherit; }
 .entry .clip-dl {
   margin: 0; padding: 0.3rem 0.8rem; font-size: 0.82rem;
   background: var(--raised); color: var(--text); border: 1px solid var(--line-strong);

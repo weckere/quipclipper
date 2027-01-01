@@ -27,6 +27,7 @@ from pathlib import Path
 
 from quipclipper.clip import FALLBACK_AUDIO_EXT, LOSSLESS_AUDIO_EXT
 from quipclipper.naming import clean_title, slugify
+from quipclipper.still import STILL_EXT
 from quipclipper.subtitles import AUDIO_EXTS
 
 log = logging.getLogger(__name__)
@@ -36,11 +37,13 @@ VERSION = 1
 SUFFIX = ".qc.json"
 SET_EXT = ".lsset"
 # Every extension a cut can write: the video containers, a GIF, and each lossless audio
-# cut's codec-matched container (an AAC line is .m4a, AC-3 .ac3, TrueHD .thd, …).
+# cut's codec-matched container (an AAC line is .m4a, AC-3 .ac3, TrueHD .thd, …); and the
+# pictures a still frame is saved as.
 CLIP_AUDIO_EXTS = tuple(sorted({f".{e}" for e in LOSSLESS_AUDIO_EXT.values()}
                                | {f".{FALLBACK_AUDIO_EXT}"}))
-CLIP_EXTS = (".mkv", ".mp4", ".m4v", ".webm", ".gif", *CLIP_AUDIO_EXTS)
-KINDS = ("audio", "video", "gif", "set")
+IMAGE_EXTS = tuple(f".{e}" for e in STILL_EXT.values())
+CLIP_EXTS = (".mkv", ".mp4", ".m4v", ".webm", ".gif", *IMAGE_EXTS, *CLIP_AUDIO_EXTS)
+KINDS = ("audio", "video", "gif", "image", "set")
 # The listing's cursor: "v1." and the newest file's mtime in nanoseconds.
 _CURSOR_RE = re.compile(r"^v1\.(\d{1,20})$")
 _TS_RE = re.compile(r"(?:^|_)(\d{2})-(\d{2})-(\d{2})(?:_|$)")
@@ -113,6 +116,8 @@ def kind_of(f: Path, meta: dict | None = None) -> str:
     ext = f.suffix.lower()
     if ext == ".gif":
         return "gif"
+    if ext in IMAGE_EXTS:
+        return "image"
     return "audio" if ext in AUDIO_EXTS or ext in CLIP_AUDIO_EXTS else "video"
 
 

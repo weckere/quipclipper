@@ -73,6 +73,7 @@ from quipclipper.mkv import (
     mkvmerge_available,
 )
 from quipclipper.search import Prefilter
+from quipclipper.still import STILL_EXT, free_path, has_picture, no_picture, save_still
 from quipclipper.search import search as engine_search
 from quipclipper.subtitles import (
     AUDIO_EXTS,
@@ -241,6 +242,9 @@ _BROWSER_MIME = {
     ".ogg": "audio/ogg",
     ".oga": "audio/ogg",
     ".opus": "audio/ogg",
+    # Still frames
+    ".png": "image/png",
+    ".jpg": "image/jpeg",
 }
 
 
@@ -458,6 +462,19 @@ class ClipRequest(BaseModel):
     # Subtitle track (s:N) to mark as the default in the saved video clip (B17c);
     # all subtitle streams are still kept. None = leave source defaults.
     default_sub_track: int | None = Field(None, ge=0)
+
+
+class StillRequest(BaseModel):
+    """JSON body for POST /api/clip/still (M20): one frame of a video, as a picture."""
+
+    path: str
+    at: float = Field(..., ge=0, allow_inf_nan=False)  # seconds in the source
+    format: str = Field("png", pattern="^(png|jpeg)$")
+    # Draw the line on screen at `at` (of `track`, as search reads it) into the picture.
+    burn_subs: bool = False
+    track: int | None = Field(None, ge=0)
+    cue_text: str | None = None  # for the {cue} naming token
+    template: str | None = None  # as ClipRequest's
 
 
 # A whisper model's name as a request gives it; only names the server was configured
@@ -4810,6 +4827,75 @@ def create_app(settings: Settings | None = None,
         job = jobs.submit(do_cut, label=label)
         return {"job_id": job.id, "status": job.status.value}
 
+    _still_naming = threading.Lock()
+
+    @app.post("/api/clip/still")
+    def create_still(req: StillRequest) -> dict:
+        """Save the frame a player shows at ``at`` into the clips library (a job).
+
+        Named by the clip template and given a metadata sidecar like a clip. A source with
+        no video is refused here (400); the job fails when ``burn_subs`` finds no line on
+        screen at that time, or the video ends before it."""
+        yt_vid = youtube_items.parse_ref(req.path)
+        yt_meta: dict | None = None
+        yt_page: str | None = None  # set when the frame comes from a stream URL
+        if yt_vid is not None:
+            try:
+                yt_meta = yt_store.meta(yt_vid)
+            except KeyError as exc:
+                raise HTTPException(status_code=404, detail=str(exc))
+            name_source = youtube_items.clip_name_source(yt_meta)
+            video = yt_store.video_path(yt_vid)
+            if video is None:
+                yt_page = yt_meta["webpage_url"]
+        elif epub_items.parse_ref(req.path)[1] is not None:
+            raise HTTPException(status_code=400, detail=no_picture("An audiobook chapter"))
+        else:
+            video = name_source = _resolve_any(req.path)
+        if yt_page is None:
+            if not video.is_file():
+                raise HTTPException(status_code=404, detail=f"Not found: {req.path}")
+            if video.suffix.lower() in (*AUDIO_EXTS, ".epub") or not has_picture(video):
+                raise HTTPException(status_code=400, detail=no_picture(name_source.name))
+
+        jf_entry = (jf_index.lookup(video) if jf_index is not None and yt_vid is None else None)
+        ctx = _clip_template_context(name_source, ClipRange(req.at, req.at), req.cue_text or "",
+                                     jellyfin_index.naming_meta(jf_entry) if jf_entry else None)
+        rel = (_render_clip_template(resolve_template(req.template), ctx)
+               or ctx["timestamp"] or "still")
+        target = _clip_target(f"{rel}.{STILL_EXT[req.format]}")
+        meta = {
+            "kind": "image", "origin": "still",
+            "source": {"path": req.path, "name": clean_title(name_source),
+                       "url": (yt_meta or {}).get("webpage_url")},
+            "at": round(req.at, 3), "cue": req.cue_text or None,
+            **({"burned_subs": True} if req.burn_subs else {}),
+            "jellyfin": clipmeta.jellyfin_fields(jf_entry),
+        }
+
+        def save(_job) -> list[Path]:
+            cues = None
+            if req.burn_subs:
+                try:
+                    cues, _source = _cue_lines(req.path, video, yt_vid, req.track)
+                except (KeyError, ValueError, FileNotFoundError, RuntimeError) as exc:
+                    raise RuntimeError(f"No subtitles to draw: {exc}") from exc
+                if not cues:
+                    raise RuntimeError("There are no subtitles to draw.")
+            src = video if yt_page is None else youtube_items.resolve_stream_urls(yt_page)[0]
+            with contextlib.ExitStack() as held:
+                # Two stills of one second get the same name: claim it before the next looks.
+                with _still_naming:
+                    out = free_path(target, clipmeta.in_progress)
+                    held.enter_context(clipmeta.writing(out))
+                written = [save_still(src, req.at, out, fmt=req.format, burn_cues=cues)]
+                _write_sidecars(written, meta)
+                clipmeta.publish(written)
+            return written
+
+        job = jobs.submit(save, label=f"Still frame at {format_timestamp(req.at)}")
+        return {"job_id": job.id, "status": job.status.value}
+
     # --- LeadStinger set files (M14) ---------------------------------------------------
 
     @app.post("/api/leadstinger/set")
@@ -5456,7 +5542,7 @@ def create_app(settings: Settings | None = None,
         folder: str | None = None,
         recursive: bool = False,
         q: str | None = Query(None, max_length=200),
-        kind: str | None = Query(None, pattern="^(audio|video|gif|set)$"),
+        kind: str | None = Query(None, pattern="^(audio|video|gif|image|set)$"),
         since: str | None = Query(None, max_length=40),
         sort: str = Query("name", pattern="^(name|newest)$"),
     ):
@@ -5540,7 +5626,8 @@ def create_app(settings: Settings | None = None,
                              if k in ("audio", "video") else None),
                 "meta": meta,
             }
-            clips.append(_with_link(entry, _item_link(str(f.resolve())) if playable else None))
+            clips.append(_with_link(entry, _item_link(str(f.resolve()))
+                                    if playable and k != "image" else None))
         if sort == "newest":
             clips.sort(key=lambda c: (-c["mtime"], c["clip"]))
         else:
@@ -5587,7 +5674,7 @@ def create_app(settings: Settings | None = None,
 
         ``as=flac`` converts a clip (no cut) to a full-mix FLAC keeping its channels
         (D-024's format; the first audio stream), cached until the clip changes; a FLAC
-        clip comes as it is. A set file or a GIF has no FLAC: 400."""
+        clip comes as it is. A set file, a GIF or a picture has no FLAC: 400."""
         target = _clip_target(clip_path)
         if not target.is_file():
             raise HTTPException(status_code=404, detail="Clip not found.")
@@ -5598,6 +5685,8 @@ def create_app(settings: Settings | None = None,
                                     detail="A set file downloads as it is (no ?as=).")
             if k == "gif":
                 raise HTTPException(status_code=400, detail="A GIF has no audio.")
+            if k == "image":
+                raise HTTPException(status_code=400, detail="A picture has no audio.")
             if target.suffix.lower() != ".flac":
                 rel = target.relative_to(settings.clips_dir.resolve()).as_posix()
                 try:

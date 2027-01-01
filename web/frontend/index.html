@@ -603,6 +603,13 @@
               <label class="segmented video-only-opt" title="Cut video with its audio, or the audio only"><input id="clip-audio-only" type="checkbox" aria-label="Audio only" /><span class="seg seg-off">Video</span><span class="seg seg-on">Audio only</span></label>
               <label class="checkbox-label video-only-opt" title="Re-encode video to H.264 so the clip is frame-exact. Uncheck for a lossless (stream-copy) video clip — but that can only start on a keyframe, so on long-GOP sources it begins several seconds before the line. Audio is always cut frame-exact."><input id="clip-exact" class="switch" type="checkbox" checked /> Exact (re-encode)</label>
               <label class="checkbox-label video-only-opt" title="Draw the subtitle lines into the picture, so they show in any player and anywhere you post the clip. Always re-encodes the video (Exact)."><input id="clip-burn" class="switch" type="checkbox" /> Burn in subtitles</label>
+              <span class="still-opt video-only-opt">
+                <button type="button" id="still-btn" data-action="clip.still" class="btn" title="Save the frame at the playhead as a picture in the clips library, named like a clip. With Burn in subtitles on, the line on screen is drawn into it.">Save frame</button>
+                <select id="still-format" aria-label="Frame format" title="PNG keeps every pixel; JPEG makes a smaller file">
+                  <option value="png" selected>PNG</option>
+                  <option value="jpeg">JPEG</option>
+                </select>
+              </span>
               <label class="clip-format-label">Format
                 <select id="clip-format" title="Passthrough keeps the source's own streams (no re-encode); FLAC and WAV are lossless audio">
                   <option value="lossless" selected>Passthrough</option>

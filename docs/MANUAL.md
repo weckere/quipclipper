@@ -385,6 +385,7 @@ Opening a file opens its workspace.
   the clip), **Video | Audio only**, **Exact (re-encode)** for a frame-exact video clip
   (off: a lossless copy that starts on a keyframe), **Burn in subtitles** to draw the lines
   into the picture (it keeps Exact on; see [Burned-in subtitles](#burned-in-subtitles)),
+  **Save frame** for a picture of the frame at the playhead (see [Still frames](#still-frames)),
   **Format** for audio (Passthrough,
   FLAC, WAV), and **Name**, the clip's path template (**Tokens** lists what it can use).
 - **On a phone** the player comes first, then the script, with the Selection panel
@@ -407,7 +408,8 @@ LeadStinger toggle). **Clear all** deletes them all, after asking.
 
 **Clips** is the clips library: folders and finished clips with their sizes. Download a
 clip, send one to LeadStinger, open one in the workspace (a clip is a file like any other:
-search it, bookmark it, cut a clip from it), or tick several and re-cut them.
+search it, bookmark it, cut a clip from it), or tick several and re-cut them. Saved frames
+are listed after the clips, to open in a new tab or download.
 
 ### Sets: the set editor
 
@@ -969,6 +971,30 @@ quipclipper clip "make it so" -v episode.mkv --burn-subs
 - It needs an ffmpeg built with libass (Debian's and the Nix packages' are) and a font for
   the subtitles' script; a character no installed font has comes out as an empty box.
 
+### Still frames
+
+**Save frame** in the Selection panel's options saves the frame at the playhead as a picture
+in the clips library: **PNG** keeps every pixel, **JPEG** makes a smaller file. With **Burn in
+subtitles** on, the line on screen is drawn into it. From the CLI, give the time in seconds
+(a search hit's start, say):
+
+```bash
+quipclipper clip.still episode.mkv --at 62.5
+quipclipper clip.still episode.mkv --at 62.5 --format jpeg --burn-subs
+```
+
+- You get the frame a player shows at that time, at the video's full size as it is shown (a
+  DVD's narrow pixels are stretched, a phone video is upright).
+- It is named like a clip: by the Name template (`--template`, the `clip_template` setting)
+  on a server; on a local file `<stem>_<HH-MM-SS>.png` next to the video, unless you give a
+  template, `--out-dir` or `--out`. A name already taken gets `_2`, `_3` …; only `--out`
+  replaces a file.
+- The line drawn is the one search reads at that time (`--track` or `--subs` picks others),
+  in the style of [burned-in subtitles](#burned-in-subtitles). With no line on screen then,
+  nothing is saved and it says so.
+- An audio file has no frame to save, even with cover art.
+- HDR video isn't tone-mapped, so its frames look pale, as a re-encoded clip of it does.
+
 ### Searching and the picker
 
 Search is fuzzy and case-insensitive (powered by
@@ -1078,6 +1104,7 @@ without transcoding:
 | `--no-lossless` video | `.mp4` (H.264 / AAC) |
 | `--split-channels` | `.wav` / `.flac` / source-codec extension, one per channel group |
 | gif | `.gif` |
+| Still frame (`clip.still`) | `.png` / `.jpg` |
 
 ### EPUB3 audiobooks (experimental)
 

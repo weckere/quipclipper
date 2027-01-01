@@ -316,7 +316,7 @@ def _error_from(resp: Response, path: str = "") -> CliError:
     if resp.status == 422 or resp.status == 400:
         return CliError(message, code="bad_request", exit_code=EXIT_USAGE)
     if resp.status == 404:
-        if path.startswith(_PATH_ROUTES) or path == "/api/clip":
+        if path.startswith(_PATH_ROUTES) or path in ("/api/clip", "/api/clip/still"):
             message += (" (paths are resolved on the server; use --local for a file on "
                         "this machine)")
         return CliError(message, code="not_found")

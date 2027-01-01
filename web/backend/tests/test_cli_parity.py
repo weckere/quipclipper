@@ -30,6 +30,7 @@ from quipclipper_web.app import (
     SetDuplicate,
     SetNew,
     SetRename,
+    StillRequest,
     TranscribeRequest,
     FolderTranscribeRequest,
     UpdateSettings,
@@ -114,6 +115,7 @@ def _wire_names(cmd: reg.Command, where: str) -> set[str]:
 
 @pytest.mark.parametrize("cmd_id,model", [
     ("clip.create", ClipRequest),
+    ("clip.still", StillRequest),
     ("bookmark.add", BookmarkCreate),
     ("bookmark.update", BookmarkUpdate),
     ("youtube.add", YouTubeAdd),

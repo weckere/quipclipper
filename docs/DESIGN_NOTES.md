@@ -288,6 +288,26 @@ can't hold every source codec.
   Nix packages therefore set `FONTCONFIG_FILE` to the system's fonts plus DejaVu; in the
   Docker image Debian's fontconfig depends on DejaVu.
 
+**Still frames** (D-203; `clip.still`, `POST /api/clip/still`, `still.py`) are their own
+action rather than a kind of clip: a still has one time and no range, padding, audio or
+backend, so nearly every clip option would have to be refused. What they share is the job,
+the naming template, the metadata sidecar and the clips library (kind `image`, an addition
+to the listing's contract).
+
+- *Which frame.* The one a player shows at that time: the last that starts at or before it.
+  ffmpeg's `-ss` gives the first that starts at or after, usually the next one, so the seek
+  goes just under one frame (by the average frame rate) further back. With a variable frame
+  rate it can be a frame off. Up to a second past the last frame gives the last frame, which
+  a player holds there.
+- *The line.* Drawn by the same ASS file and filter as burned-in subtitles, after the picture
+  has been brought to square pixels and RGB. With no line on screen at that time the job
+  fails: a bare picture from someone who asked for the line would pass unnoticed.
+- *Colours.* An untagged video of 720 lines or more is read as BT.709, as players do (ffmpeg
+  assumes BT.601), and a JPEG is written in the BT.601 full range its readers assume. HDR
+  isn't tone-mapped, as in a re-encoded clip.
+- *The switch.* The web app has no second subtitle switch: **Burn in subtitles** covers the
+  clip and the frame.
+
 ---
 
 ## 9. The mkvmerge backend

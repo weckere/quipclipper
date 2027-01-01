@@ -632,6 +632,7 @@ asks; CLI `media.link`.
 | Method | Path | Purpose |
 |---|---|---|
 | POST | `/api/clip` | Start a clip job (JSON body, see below). Returns `{job_id, status}`. |
+| POST | `/api/clip/still` | Save one frame of a video as a picture (JSON body, [below](#post-apiclipstill-body)). Returns `{job_id, status}`. |
 | GET | `/api/jobs?active=` | `{jobs}`: every queued or running job, newest first, however many and however old, then the 20 that ended last. `active=true`: only the queued and running ones, so `{"jobs": []}` means nothing is in progress (a restart would end anything listed; [transcriptions](#after-a-restart) start again). |
 | GET | `/api/jobs/{id}` | One job's status/result: `files` it wrote (`{name, size, clip}`, where `clip` is the file's path in the clips library, as `/api/clips/download/{clip}` takes it) and, for some jobs, a `result` object (the link of a Send to LeadStinger job). |
 | DELETE | `/api/jobs/{id}` | Cancel a queued job / prune a finished one → `{cancelled}`; a running job that can stop (folder subtitle backfill, a LeadStinger set, the clips backfill) → `{cancelling}`; any other running job (a clip cut) → 409, and it finishes. |
@@ -1425,7 +1426,7 @@ writes except the backfill.
 | `folder` | the library's top | A folder of the clips library (relative; it can't leave the library: 403; missing: 404). |
 | `recursive` | `false` | `true`/`1`: every clip and set under `folder`, not just its own files. |
 | `q` | — | Only entries with **every word** of it (case-insensitive, `_` counts as a space) in the file name or path, the line (`meta.cue`), the source's name, the Jellyfin show or title, a set's name or its tiles' titles. |
-| `kind` | — | `audio`, `video`, `gif` or `set`. |
+| `kind` | — | `audio`, `video`, `gif`, `image` or `set`. |
 | `since` | — | A `cursor` from an earlier listing: only entries added after it. A malformed cursor is 400. |
 | `sort` | `name` | `name` (by path in the library) or `newest` (newest first). |
 
@@ -1444,7 +1445,7 @@ listing answers `304` with no body):
 
 A clip is any file a cut writes: `.mkv`, `.mp4`, `.m4v`, `.webm`, `.gif`, or audio as
 `.flac`, `.wav`, `.mka`, `.mp3`, `.ogg`, or a lossless cut's codec-matched `.m4a`, `.ac3`,
-`.eac3`, `.opus`, `.dts`, `.thd`; plus `.lsset` sets.
+`.eac3`, `.opus`, `.dts`, `.thd`; plus still frames (`.png`, `.jpg`) and `.lsset` sets.
 
 Each entry:
 
@@ -1453,13 +1454,13 @@ Each entry:
 | `name` | The file name. |
 | `clip` | Its path in the clips library: what `/api/clips/download/{path}` and `/api/clips/stream/{path}` take. |
 | `folder` | The folder it is in, relative to the library (`""` at the top). |
-| `kind` | `audio`, `video`, `gif` or `set` (a LeadStinger `.lsset` set file). |
+| `kind` | `audio`, `video`, `gif`, `image` (a still frame) or `set` (a LeadStinger `.lsset` set file). |
 | `title` | A display title: the line (`meta.cue`) for a clip, the set's name for a set, else the file name with `_` as spaces. |
 | `size`, `mtime`, `modified` | Bytes; modification time (Unix seconds, and ISO 8601 UTC). |
 | `download_url` | The file (as it is). With `QC_CLIPS_URL_PREFIX` it points at the front proxy. |
-| `stream_url` | Inline playback with Range; `null` for a set. |
+| `stream_url` | Inline playback with Range (a picture: the picture); `null` for a set. |
 | `flac_url` | `/api/clips/download/{clip}?as=flac` for `audio` and `video` clips, else `null`. |
-| `link` | A deep link that opens the clip in the workspace (with `QC_PUBLIC_URL`; not for sets). |
+| `link` | A deep link that opens the clip in the workspace (with `QC_PUBLIC_URL`; not for sets or pictures). |
 | `path` | The file's path on the server. |
 | `meta` | The clip's metadata sidecar (below), or `null` when it has none yet. |
 
@@ -1476,20 +1477,21 @@ sidecars existed get one from `POST /api/clips/backfill` (`clips.backfill`), mar
 |---|---|
 | `schema`, `version` | `"quipclipper.clip-meta"`, `1`. A new version only adds fields. |
 | `file` | The clip's file name. |
-| `kind` | `audio`, `video`, `gif` or `set`. |
-| `origin` | `clip` (a clip job), `leadstinger.quip` (Send to LeadStinger), `leadstinger.set`, or `backfill`. |
+| `kind` | `audio`, `video`, `gif`, `image` or `set`. |
+| `origin` | `clip` (a clip job), `still` (a still frame), `leadstinger.quip` (Send to LeadStinger), `leadstinger.set`, or `backfill`. |
 | `created` | When it was cut (ISO 8601 UTC). |
 | `source` | `{path, name, url}`: the source as QuipClipper names it (a library path, a `yt:` or EPUB ref), its display name (the movie or show), and a YouTube page URL. Backfill adds `stem`, the source name read from the clip's folder or file name. |
 | `line` | `{start, end}`: the line's span in the source, in seconds. |
 | `clip` | `{start, end}`: the span cut from the source (the line plus its padding). |
 | `padding` | `{before, after}`: seconds of handle audio either side of the line. |
 | `trim` | `{start, end}`: where the line sits inside the clip file, in seconds. Use it as `quip.import`'s `start`/`end`. (A lossless video cut starts on the keyframe before, so for those it is approximate.) |
+| `at` | Still frames only: the frame's time in the source, in seconds. They have no `line`, `clip`, `padding`, `trim` or `cues`. |
 | `cue` | The line's text. |
 | `cues` | The subtitle lines inside the clip file, in order: see [Subtitle cues](#subtitle-cues). Missing when the source has no subtitles, and on backfilled clips. |
 | `cues_source` | Which subtitles `cues` came from: see [Subtitle cues](#subtitle-cues). Present exactly when `cues` is. |
 | `codec`, `channels`, `sample_rate`, `video_codec`, `duration` | From ffprobe after the cut (the first audio stream). |
 | `jellyfin` | `{id, type, show, season, episode, title, year}` when Jellyfin knows the source, else `null`. |
-| `lossless`, `audio_format`, `burned_subs`, `set`, `split`, `size` | The cut's options (`burned_subs` only as `true`, on a clip with its subtitles in the picture), the LeadStinger set a sent line went to, whether a channel split wrote it, its size in bytes. |
+| `lossless`, `audio_format`, `burned_subs`, `set`, `split`, `size` | The cut's options (`burned_subs` only as `true`, on a clip or still with its subtitles in the picture), the LeadStinger set a sent line went to, whether a channel split wrote it, its size in bytes. |
 | `name`, `items` | Sets only: the set's name and its tiles (`title`, `notes`, `source`, `line`, `padding`, `trim_start`, `trim_end`, and `cues` + `cues_source` when the tile has subtitles). |
 | `parsed` | Backfill only: `{season, episode, year}` read from the names. |
 
@@ -1617,6 +1619,22 @@ CLI).
 | `default_sub_track` | — | Subtitle track (s:N) to mark as the default in the saved video clip. |
 | `chapters` | `true` | Keep chapters (mkvmerge). |
 | `template` | default | Output-name template; default `{source}/{timestamp}_{cue}_{folder}`. Tokens, and which come from Jellyfin: [docs/CLI.md](CLI.md#settings). |
+
+## `POST /api/clip/still` body
+
+Saves the frame a player shows at `at` (the last one that starts at or before it) into the
+clips library, at the size it is shown, named and described like a clip. It is a job like
+any clip, whose one file is the picture.
+
+| Field | Default | Notes |
+|---|---|---|
+| `path` | — | **Required.** A video, or `yt:<video-id>`. A source with no video (an audio file, an audiobook chapter; cover art doesn't count) is 400. |
+| `at` | — | **Required.** Seconds in the source, 0 or more. The job fails when the video ended more than a second before it. |
+| `format` | `"png"` | `png` \| `jpeg` (saved as `.jpg`). |
+| `burn_subs` | `false` | Draw the subtitle line on screen at `at` into the picture, in the style and from the lines of [a clip's `burn_subs`](#post-apiclip-body). The job fails when no line is on screen then. |
+| `track` | auto | Subtitle track (s:N) for `burn_subs`. |
+| `cue_text` | — | Dialogue for the `{cue}` naming token. |
+| `template` | default | Output-name template, as for a clip. `{timestamp}` and `{end}` are both `at`; a name already taken gets `_2`, `_3`…. |
 
 ## Worked example: find a line and cut an audio clip
 

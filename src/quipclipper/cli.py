@@ -85,6 +85,7 @@ from quipclipper.mkv import (
 from quipclipper.models import Match
 from quipclipper.naming import clip_template_context, render_clip_template, resolve_template
 from quipclipper.search import search
+from quipclipper.still import STILL_EXT, free_path, has_picture, no_picture, save_still
 from quipclipper.subtitles import (
     AUDIO_EXTS,
     ResolvedSubtitles,
@@ -545,6 +546,14 @@ def _fmt_jobs(data: dict) -> None:
         _fmt_job(j)
 
 
+def _fmt_still(data: dict) -> None:
+    if "id" in data or "job_id" in data:
+        _fmt_job(data)
+        return
+    for f in data.get("files") or []:  # saved here
+        typer.secho(f"Wrote {f}", fg="green")
+
+
 def _fmt_bookmarks(data: dict) -> None:
     for b in data.get("bookmarks") or []:
         typer.echo(f"{b.get('id')}  {b.get('source_name') or b.get('path')}  "
@@ -556,7 +565,7 @@ def _fmt_clips(data: dict) -> None:
         for f in data.get("folders") or []:
             typer.echo(f"📁 {f}")
     for clip in data.get("clips") or []:
-        icon = {"audio": "🎵", "video": "🎬", "gif": "🎞", "set": "🗂"}.get(clip.get("kind"), "  ")
+        icon = {"audio": "🎵", "video": "🎬", "gif": "🎞", "image": "🖼", "set": "🗂"}.get(clip.get("kind"), "  ")
         meta = clip.get("meta") or {}
         dur = meta.get("duration")
         extra = f"{dur:.1f}s, " if isinstance(dur, (int, float)) else ""
@@ -833,7 +842,7 @@ _FORMATTERS = {
     "library.browse": _fmt_entries, "library.find": _fmt_entries,
     "search.item": _fmt_matches, "search.folder": _fmt_matches,
     "job.get": _fmt_job, "job.wait": _fmt_job, "job.list": _fmt_jobs,
-    "clip.create": _fmt_job, "clip.nowplaying": _fmt_job, "clips.backfill": _fmt_job, "youtube.add": _fmt_job, "youtube.download": _fmt_job,
+    "clip.create": _fmt_job, "clip.still": _fmt_still, "clip.nowplaying": _fmt_job, "clips.backfill": _fmt_job, "youtube.add": _fmt_job, "youtube.download": _fmt_job,
     "item.fetch-subs": _fmt_job, "index.fetch-subs": _fmt_job,
     "item.fetch-metadata": _fmt_job, "index.fetch-metadata": _fmt_job,
     "index.library": _fmt_lib_job, "index.library-status": _fmt_lib_index,
@@ -1610,6 +1619,11 @@ def _read_items(text: str) -> list[dict]:
     return []
 
 
+def _cuttable(rows: list[dict]) -> list[dict]:
+    """The rows there is something to cut from: clips.list also lists saved frames."""
+    return [r for r in rows if r.get("kind") != "image"]
+
+
 def _batch_clip_values(item: dict, shared: dict, default_path: Optional[str]) -> dict:
     """One clip.create body for a stdin row, the way the web app's batch bars build it."""
     path = item.get("path") or default_path
@@ -1627,7 +1641,7 @@ def _batch_clip_values(item: dict, shared: dict, default_path: Optional[str]) ->
 
 
 def _client_clip_batch(c: Context, v: dict) -> Any:
-    rows = _read_items(sys.stdin.read())
+    rows = _cuttable(_read_items(sys.stdin.read()))
     if not rows:
         raise CliError("No rows on stdin. Pipe in the --json output of search.folder, "
                        "bookmark.list or clips.list.", code="usage", exit_code=EXIT_USAGE)
@@ -1716,7 +1730,7 @@ def _leadstinger_items(rows: list[dict], default_path: Optional[str],
 
 def _start_leadstinger_set(c: Context, v: dict, name: Optional[str]) -> dict:
     """POST the stdin rows as a set; returns ``{job_id, status}``."""
-    rows = _read_items(sys.stdin.read())
+    rows = _cuttable(_read_items(sys.stdin.read()))
     if not rows:
         raise CliError("No rows on stdin. Pipe in the --json output of search.folder, "
                        "bookmark.list or clips.list.", code="usage", exit_code=EXIT_USAGE)
@@ -2174,7 +2188,35 @@ def _local_update(c: Context, v: dict, check: bool) -> Any:
     return {**data, "where": "local"}
 
 
+def _local_still(c: Context, v: dict) -> Any:
+    """clip.still on this machine: named as a local clip is, never over another file."""
+    video = Path(str(v["path"])).expanduser()
+    if not video.is_file():
+        raise CliError(f"Video file not found: {video}", code="not_found")
+    at, fmt = v["at"], v.get("format") or "png"
+    if video.suffix.lower() in (*AUDIO_EXTS, ".epub") or not has_picture(video):
+        raise CliError(no_picture(video.name), code="usage", exit_code=EXIT_USAGE)
+    cues = None
+    if v.get("burn_subs"):
+        subs = Path(v["subs"]).expanduser() if v.get("subs") else None
+        cues, _ = _local_sources(subs, video, v.get("track"), c.settings.get("sub_langs"))
+    if v.get("out"):
+        out = Path(v["out"]).expanduser()
+    else:
+        base = Path(v["out_dir"]).expanduser() if v.get("out_dir") else video.parent
+        rel = f"{video.stem}_{_timestamp_slug(at)}"
+        if v.get("template"):
+            ctx = clip_template_context(video, ClipRange(at, at), v.get("cue_text") or "")
+            rel = render_clip_template(resolve_template(v["template"]), ctx) or _timestamp_slug(at)
+        out = free_path(base / f"{rel}.{STILL_EXT[fmt]}")
+    try:
+        return {"files": [str(save_still(video, at, out, fmt=fmt, burn_cues=cues))]}
+    except RuntimeError as exc:
+        raise CliError(str(exc), code="failed") from None
+
+
 _LOCAL = {
+    "clip.still": _local_still,
     "update.status": lambda c, v: _local_update(c, v, check=False),
     "update.check": lambda c, v: _local_update(c, v, check=True),
     "item.transcribe": _local_transcribe,
@@ -2298,6 +2340,16 @@ def run_command(c: Context, cmd: reg.Command, values: dict) -> Any:
         raise CliError(STT_OFF, code="usage", exit_code=EXIT_USAGE)
     if cmd.id in _STT_MODEL and not values.get("model") and c.settings.get("stt_model"):
         values = {**values, "model": c.settings["stt_model"]}
+    if cmd.id == "clip.still":
+        try:  # `run` passes what the script says
+            at = float(values.get("at"))
+        except (TypeError, ValueError):
+            at = -1.0
+        if not 0 <= at < float("inf"):
+            raise CliError("Give the frame's time with --at, in seconds (0 or more).",
+                           code="usage", exit_code=EXIT_USAGE)
+        values = {**values, "at": at, "template": (values.get("template") or "").strip()
+                  or c.settings.get("clip_template") or None}
     if cmd.mode == "both" and not c.remote and cmd.id in _LOCAL:
         if cmd.destructive and c.safe:
             raise CliError(f"{cmd.id} changes or deletes data; refused with --safe.",

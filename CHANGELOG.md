@@ -19,6 +19,11 @@ Every commit on `dev` that changes behaviour adds a line under **Unreleased**;
   in any player and wherever the clip is posted. They are the lines your match was found in,
   or the track you picked, in one plain style. Off by default, since it re-encodes; a
   lossless clip stays a stream copy.
+- **Save a still frame.** **Save frame** in the workspace's clip options saves the frame at
+  the playhead as a PNG or JPEG in the clips library, named by the same template as a clip;
+  with **Burn in subtitles** on, the line on screen is drawn into it. `clip.still FILE --at
+  SECONDS` does it from the CLI (on a server or a local file), `POST /api/clip/still` from
+  the API. The clips library lists pictures as their own kind, `image`.
 
 ### Machine transcription (M21)
 

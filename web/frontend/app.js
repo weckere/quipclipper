@@ -5725,6 +5725,31 @@ async function makeClip() {
   }
 }
 
+/** Save the frame at the playhead as a picture; Burn in subtitles draws its line into it. */
+async function saveStill() {
+  if (!currentItem) return;
+  const at = Math.max(0, Math.round(playerTime() * 1000) / 1000);
+  const cue = scriptCues.find((c) => !c.synthetic && c.start <= at && at < c.end);
+  const label = `Frame at ${formatTime(at)}`;
+  setClipIndicator("processing");
+  try {
+    const data = await postJSON("/api/clip/still", {
+      path: currentItem.path, at,
+      format: $("still-format").value,
+      burn_subs: $("clip-burn").checked,
+      track: selectedSubTrack(),
+      cue_text: cue ? cue.text : undefined,
+      template: clipTemplate(),
+    });
+    activeJobId = data.job_id;
+    pollClipJob(data.job_id, addClipRow(data.job_id, label));
+  } catch (err) {
+    addClipRow(null, label).querySelector(".clip-made-status").innerHTML =
+      `<span class="job-failed">Failed: ${escapeHtml(err.message)}</span>`;
+    setClipIndicator("failed", { error: err.message });
+  }
+}
+
 // Append a row to the per-page Clips list (newest first) and return it.
 function addClipRow(jobId, label) {
   $("tab-clips").hidden = false;
@@ -5796,6 +5821,7 @@ function pollClipJob(jobId, row) {
 }
 
 $("clip-btn").onclick = makeClip;
+$("still-btn").onclick = saveStill;
 
 // Send to LeadStinger beside Make clip: one click cuts the selection with its padding and
 // sends it (or, when the server can't name its own address, makes a one-tile set file). Its tooltip shows on hover
@@ -5951,10 +5977,11 @@ async function browseClips(folder, { fromLink = false } = {}) {
   // LeadStinger set files (.lsset) are listed too (M18): Download, and Send to LeadStinger
   // (M25) when the server can name its address, which opens the set as tiles.
   const sets = data.clips.filter((c) => c.kind === "set");
-  const clipRows = data.clips.filter((c) => c.kind !== "set");
+  const stills = data.clips.filter((c) => c.kind === "image");  // saved frames: nothing to cut or send
+  const clipRows = data.clips.filter((c) => c.kind !== "set" && c.kind !== "image");
   if (data.clips.length) {
     const bytes = data.clips.reduce((n, c) => n + c.size, 0);
-    const counts = [clipRows.length ? plural(clipRows.length, "clip") : "", sets.length ? plural(sets.length, "set") : ""];
+    const counts = [clipRows.length ? plural(clipRows.length, "clip") : "", stills.length ? plural(stills.length, "picture") : "", sets.length ? plural(sets.length, "set") : ""];
     $("clips-count").textContent = `${counts.filter(Boolean).join(" · ")} · ${fmtSize(bytes)}`;
   }
   for (const f of data.folders) {
@@ -6034,9 +6061,20 @@ async function browseClips(folder, { fromLink = false } = {}) {
     list.appendChild(li);
   }
 
+  for (const c of stills) {
+    const li = document.createElement("li");
+    li.className = "entry still";
+    li.innerHTML =
+      `<span class="icon-wrap">${iconSvg("film")}</span>` +
+      `<a class="label clip-name still-open" href="${escapeHtml(c.stream_url)}" target="_blank" rel="noopener" title="Open this picture in a new tab">${escapeHtml(c.name)}</a>` +
+      `<span class="chips"><span class="badge">Picture</span><span class="badge">${fmtSize(c.size)}</span></span>` +
+      `<a class="download-link clip-dl" data-action="clips.download" href="${escapeHtml(c.download_url)}" download title="Download this picture" aria-label="Download ${escapeHtml(c.name)}">Download</a>`;
+    list.appendChild(li);
+  }
+
   // Batch export bar only when there are clips to select.
   if (clipRows.length) $("clips-batch").hidden = false;
-  refocus(had, list.querySelector(".entry-main, .clip-open") || $("clips-title"));
+  refocus(had, list.querySelector(".entry-main, .clip-open, .still-open") || $("clips-title"));
 }
 
 $("clips-link").onclick = () => browseClips(null);

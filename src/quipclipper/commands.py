@@ -567,6 +567,29 @@ COMMANDS: tuple[Command, ...] = (
             mode="client", response="job",
             ui="Now playing card and scope: open at the playhead, then ✂ Make clip"),
 
+    Command("clip.still", "Save one frame of a video as a picture, at full size, filed like "
+            "a clip: the frame a player shows at --at.", "POST", "/api/clip/still",
+            params=(Param("path", "str", "Video to take the frame from.", where=BODY,
+                          main=True, required=True),
+                    Param("at", "float", "The time of the frame, in seconds (e.g. a search "
+                          "hit's start).", where=BODY, required=True),
+                    Param("format", "str", "Picture format.", where=BODY, default="png",
+                          choices=("png", "jpeg")),
+                    Param("burn_subs", "bool", "Draw the subtitle line on screen at --at into "
+                          "the picture, as clip.create does: one of the lines search reads "
+                          "(--track picks others). Fails when there is none.",
+                          where=BODY, default=False),
+                    Param("track", "int", "Subtitle track (s:N) for --burn-subs.", where=BODY),
+                    Param("cue_text", "str", "Dialogue for the {cue} name token.", where=BODY),
+                    next(p for p in _CLIP_OPTIONS if p.name == "template"),
+                    *_JOB_FOLLOW,
+                    Param("subs", "str", "Subtitle file for --burn-subs (else "
+                          "sidecar/embedded).", where=CLIENT, flags=("-s",), local_only=True),
+                    Param("out", "str", "Output path. Default: named like a clip, next to "
+                          "the video.", where=CLIENT, flags=("-o",), local_only=True)),
+            mode="both", response="job",
+            ui="Save frame (Selection panel), with Burn in subtitles and Frame format"),
+
     # --- jellyfin --------------------------------------------------------------------------
     Command("jellyfin.sessions", "What each Jellyfin client is playing: device, title, "
             "playhead and the file in the library, and whether jellyfin.play can start "
@@ -732,7 +755,7 @@ COMMANDS: tuple[Command, ...] = (
                     Param("q", "str", "Only entries whose line, title, show or file name "
                           "has every word of this.", flags=("--query",)),
                     Param("kind", "str", "Only this kind of entry.",
-                          choices=("audio", "video", "gif", "set")),
+                          choices=("audio", "video", "gif", "image", "set")),
                     Param("since", "str", "Only entries added after this cursor (the "
                           "cursor of an earlier listing)."),
                     Param("sort", "str", "Order: by path, or newest first.", default="name",
