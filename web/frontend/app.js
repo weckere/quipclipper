@@ -8973,7 +8973,7 @@ $("set-conflict-keep").onclick = () => { $("set-conflict").hidden = true; $("set
 
 const PAD_KNOWN = new Set(["file", "title", "emoji", "color", "mode", "hold", "pausable", "one_shot",
   "loop", "volume", "muted", "gain_db", "fade_in", "fade_out", "trim_start", "trim_end", "vamp", "markers", "action", "hosted_id",
-  "picture", "picture_layer", "picture_fit", "picture_opacity"]);
+  "picture", "picture_layer", "picture_fit", "picture_opacity", "cues", "cues_source"]);
 
 function setsInspector() {
   const sel = setEd.sel;
@@ -9004,6 +9004,7 @@ function setsInspector() {
   $("pad-muted").checked = !!t.muted;
   setsVampFields(t);
   setsMarkerList(t);
+  setsSubtitleList(t);
   for (const c of $("pad-colors").children) {
     const on = c.dataset.color === (t.color || "blue");
     c.setAttribute("aria-checked", on ? "true" : "false");
@@ -9014,7 +9015,7 @@ function setsInspector() {
   $("pad-kept").textContent = kept.length ? `Also has ${kept.join(", ")}: kept as they are (edit them in LeadStinger).` : "";
   $("pad-play").textContent = setsAud.tile === i && setsAud.node ? "Stop" : "Play";
   $("pad-play").disabled = !t.file;
-  for (const n of $("pad-form").querySelectorAll("input, button.pad-move, button.pad-edit, #pad-remove")) {
+  for (const n of $("pad-form").querySelectorAll("input, textarea, button.pad-move, button.pad-edit, #pad-remove")) {
     if (n.id !== "pad-play") n.disabled = setEd.locked;
   }
   $("pad-form").classList.toggle("no-audio", !!does && !t.file);
@@ -9173,6 +9174,113 @@ $("pad-marker-add").onclick = () => {
   const m = setsMarkersOf(theSet().tiles[i])[now];
   if (m) announce(`Added ${m.name} at ${fmtTrimTime(m.at)}.`);
 };
+
+// The subtitles: the lines spoken in the clip, in seconds into it, whatever the trim.
+const setsLinesOf = (t) => (Array.isArray(t.cues) ? t.cues.filter((x) => x && typeof x === "object") : []);
+const SETS_LINE_STEP = 0.1;  // seconds the arrows move a line
+const setsSecs = (v) => (typeof v === "number" ? String(+v.toFixed(3)) : "");
+
+function setsSubtitleList(t) {
+  const lines = setsLinesOf(t), list = $("pad-sub-list");
+  const tileNow = () => theSet().tiles[setEd.sel.tile];
+  const button = (text, title, edits = true) => {
+    const b = el("button", { className: `btn ghost${edits ? " pad-edit" : ""}`, title: title, text });
+    b.dataset.action = edits ? "sets.edit" : "sets.media";
+    return b;
+  };
+  setsFillList(list, lines.length, (k) => {
+    const li = el("li");
+    const go = button("▶", "Play from this line", false);
+    const start = el("input", { type: "number", title: "Where the line starts, in seconds into the clip", min: "0", step: "0.01" });
+    const end = el("input", { type: "number", title: "Where the line ends, in seconds into the clip", min: "0", step: "0.01" });
+    const back = button("←", `Move the whole line ${SETS_LINE_STEP} s earlier`);
+    const on = button("→", `Move the whole line ${SETS_LINE_STEP} s later`);
+    const remove = button("×", "Remove this line");
+    const text = el("textarea", { rows: "1", maxlength: "500", title: "What is said (a line break starts a new row)" });
+    for (const n of [start, end, text]) n.dataset.action = "sets.edit";
+    const line = () => setsLinesOf(tileNow())[k];
+    // The same control of the line it is now: it may have passed another.
+    const follow = (node, now) => {
+      if (now !== k && document.activeElement === node) list.children[now].children[[...li.children].indexOf(node)].focus();
+    };
+    for (const [node, key] of [[start, "start"], [end, "end"]]) {
+      node.onchange = () => {
+        const now = node.value.trim() === setsSecs(line()[key]) ? k : setsSubtitle({ do: "set", line: k, [key]: node.value.trim() });
+        setsSubtitleList(tileNow());  // what it is now, also when that was refused
+        follow(node, now);
+      };
+    }
+    const move = (node, by) => () => follow(node, setsSubtitle({ do: "set", line: k, at: Math.max(line().start + by, 0) }));
+    back.onclick = move(back, -SETS_LINE_STEP);
+    on.onclick = move(on, SETS_LINE_STEP);
+    text.onchange = () => {
+      if (text.value !== line().text) setsSubtitle({ do: "set", line: k, text: text.value });
+      setsSubtitleList(tileNow());
+    };
+    go.onclick = () => setsAudition(setEd.sel.tile, { restart: true, from: line().start });
+    remove.onclick = () => {
+      setsSubtitle({ do: "remove", line: k });
+      const row = list.children[Math.min(k, list.children.length - 1)];
+      (row ? row.children[5] : $("pad-sub-text")).focus();
+    };
+    li.append(go, start, end, back, on, remove, text);
+    return li;
+  });
+  const [from, to] = SG.trimOf(t);
+  lines.forEach((x, k) => {
+    const [go, start, end, back, on, remove, text] = list.children[k].children;
+    start.value = setsSecs(x.start);
+    end.value = setsSecs(x.end);
+    text.value = x.text ?? "";
+    text.rows = Math.min(text.value.split("\n").reduce((n, row) => n + Math.ceil(Math.max(row.length, 1) / 34), 0), 5);
+    const n = `line ${k + 1}`;
+    go.setAttribute("aria-label", `Play from ${n}`);
+    start.setAttribute("aria-label", `Start of ${n}, in seconds`);
+    end.setAttribute("aria-label", `End of ${n}, in seconds`);
+    back.setAttribute("aria-label", `Move ${n} earlier`);
+    on.setAttribute("aria-label", `Move ${n} later`);
+    remove.setAttribute("aria-label", `Remove ${n}`);
+    text.setAttribute("aria-label", `Text of ${n}`);
+    list.children[k].classList.toggle("trimmed", x.end <= from || (to !== null && x.start >= to));
+    go.disabled = !(x.start >= from && (to === null || x.start < to));  // trimmed off
+  });
+  const source = t.cues_source && typeof t.cues_source === "object" ? t.cues_source : {};
+  const words = [source.kind, source.engine, source.model, source.lang].filter((w) => typeof w === "string" && w);
+  $("pad-sub-source").textContent = lines.length && words.length ? `From: ${words.join(" · ")}` : "";
+  $("pad-sub-source").hidden = !$("pad-sub-source").textContent;
+  $("pad-sub-clear").hidden = !lines.length;
+}
+
+/** One subtitle operation on the selected pad; the changed line's place afterwards. */
+function setsSubtitle(op) {
+  const i = setEd.sel.tile, t = theSet().tiles[i];
+  const words = { add: "subtitle on", set: "subtitle of", remove: "subtitle off", clear: "subtitles off" };
+  const dur = +$("pad-wave").dataset.duration;  // none until the clip is decoded
+  const past = op.do === "set" && dur ? [op.at == null ? null : +op.at + setsLinesOf(t)[op.line].end - setsLinesOf(t)[op.line].start, op.start, op.end] : [];
+  if (past.some((v) => v != null && +v > dur + 0.001)) {
+    setsError(`The clip ends at ${fmtTrimTime(dur)}: a subtitle line can't be after it.`);
+    return op.line;
+  }
+  const old = new Set(setsLinesOf(t).map((x) => JSON.stringify(x)));
+  if (!setsDo({ op: "subtitle", tile: i, ...op }, `${words[op.do]} “${padName(t, i)}”`)) return op.do === "add" ? -1 : op.line;
+  if (op.do === "remove") announce(`Removed line ${op.line + 1}. Undo brings it back.`);
+  if (op.do === "clear") announce("Removed every subtitle line. Undo brings them back.");
+  const now = setsLinesOf(theSet().tiles[i]).findIndex((x) => !old.has(JSON.stringify(x)));
+  return now < 0 ? op.line : now;
+}
+
+$("pad-sub-add").onclick = () => {
+  const i = setEd.sel.tile, t = theSet().tiles[i], text = $("pad-sub-text").value;
+  const start = setsAud.tile === i && setsAud.node ? setsPlayingAt() : SG.trimOf(t)[0];
+  const dur = +$("pad-wave").dataset.duration || Infinity;
+  const end = Math.min(SG.lineEnd(setsLinesOf(t), start, SG.wordsIn(text.trim()).length), dur);
+  const now = setsSubtitle({ do: "add", start, end, text });
+  if (now < 0) { $("pad-sub-text").focus(); return; }
+  $("pad-sub-text").value = "";
+  $("pad-sub-list").children[now].scrollIntoView({ block: "nearest" });
+  announce(`Added line ${now + 1} at ${fmtTrimTime(start)}.`);
+};
+$("pad-sub-clear").onclick = () => { setsSubtitle({ do: "clear" }); $("pad-sub-text").focus(); };
 
 /** A handle per marker on the waveform, `dur` seconds long; none before it is decoded. */
 function setsMarkerHandles(t, dur) {

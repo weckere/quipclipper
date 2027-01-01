@@ -399,6 +399,40 @@ def test_both_edit_markers_alike():
 
 @needs_frontend
 @needs_node
+def test_both_edit_subtitles_alike():
+    rng = random.Random(284)
+    early, late = [0, 0.7, "1.25", 2.0004, 4.75, "x"], [1.3, 3.3333, "4.5", 9, 12.5, None]
+    texts = [None, None, None, "Make it so", "Two words", "three little words", " a\u00a0b\x85c\x1cd\ufeff ", "one\r\ntwo\n\nthree", "", "É 🖖 x", "words " * 100,
+             "w " * 201, "y" * 70, 7]
+    cases = []
+    for _ in range(120):
+        lines = []
+        for k in range(rng.randint(1, 4)):
+            line = {"start": k * 1.1, "end": k * 1.1 + rng.choice([0.9, 1.5]), "text": "two words", "kept": k}
+            if rng.random() < 0.5:
+                line["words"] = [{"start": k * 1.1, "end": k * 1.1 + 0.4, "text": "two", "p": 0.5},
+                                 {"start": k * 1.1 + 0.4, "end": line["end"], "text": "words"}]
+            if rng.random() < 0.3:
+                line["machine"] = rng.choice([True, False, None, {}, {"kind": "machine"}])
+            lines.append(line)
+        if rng.random() < 0.1:
+            lines.append({"text": "no times"})
+        tile = {"file": "media/a.flac", "title": "T", "cues": lines, "cues_source": {"kind": "srt"}}
+        ops = []
+        for _ in range(8):
+            op = {"op": "subtitle", "tile": 0, "text": rng.choice(texts),
+                  "do": rng.choice(["add", "add", "set", "set", "set", "set", "remove"])}
+            if op["do"] != "add":
+                op["line"] = rng.randint(0, 3)
+            for key in rng.choice([["start", "end"], ["start"], ["end"], ["at"], ["at"], []]):
+                op[key] = rng.choice(late if key == "end" else early)
+            ops.append(op if rng.random() < 0.97 else {"op": "subtitle", "tile": 0, "do": "clear"})
+        cases.append({"manifest": {"sets": [{"name": "S", "tiles": [tile]}]}, "ops": ops})
+    assert _agree(cases) > 250
+
+
+@needs_frontend
+@needs_node
 def test_both_edit_actions_alike():
     rng = random.Random(282)
     sid = "0f1e2d3c4b5a6978"

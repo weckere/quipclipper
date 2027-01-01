@@ -164,13 +164,13 @@ h1 {
 .crumb { background: none; border: none; padding: 0; font: inherit; }
 
 /* ---- inputs, selects, buttons --------------------------------------------------------- */
-input[type="text"], input[type="number"], select {
+input[type="text"], input[type="number"], textarea, select {
   background: var(--sunken); color: var(--text);
   border: 1px solid var(--line-strong); border-radius: var(--radius);
   font: inherit; font-size: var(--text-base);
 }
-input::placeholder { color: var(--faint); }
-input[type="text"]:focus, input[type="number"]:focus, select:focus {
+input::placeholder, textarea::placeholder { color: var(--faint); }
+input[type="text"]:focus, input[type="number"]:focus, textarea:focus, select:focus {
   outline: none; border-color: var(--accent-text); box-shadow: 0 0 0 2px var(--accent-soft);
 }
 
@@ -1524,7 +1524,7 @@ h3.set-label { margin-top: 0; }
 .pad-picture-buttons { display: flex; flex-wrap: wrap; gap: 0.4rem; }
 .pad-picture-form { width: 100%; }
 .pad-picture-form[hidden] { display: none; }
-.pad-picture-form select { min-width: 0; }
+.pad-picture-form select { min-width: 0; margin-top: 0; }
 .pad-markers { min-width: 0; }  /* a fieldset is else as wide as its inputs want: past a phone's edge */
 .pad-marker-list { list-style: none; margin: 0; padding: 0; width: 100%; display: flex; flex-direction: column; gap: 0.35rem; }
 .pad-marker-list:empty { display: none; }
@@ -1532,6 +1532,15 @@ h3.set-label { margin-top: 0; }
 .pad-marker-list input[type="text"] { flex: 1 1 0; min-width: 0; }
 .pad-marker-list input[type="number"] { flex: none; width: 5.2rem; }
 .pad-marker-list .btn { flex: none; min-width: 2rem; min-height: 2rem; padding: 0.2rem 0.4rem; }
+.pad-subs .set-help { margin: 0; width: 100%; }
+.pad-sub-list { list-style: none; margin: 0; padding: 2px; width: 100%; max-height: 22rem; overflow-y: auto; display: flex; flex-direction: column; gap: 0.7rem; }
+.pad-sub-list:empty { display: none; }
+.pad-sub-list li { display: flex; flex-wrap: wrap; align-items: center; gap: 0.3rem; }
+.pad-sub-list li.trimmed { opacity: 0.65; }  /* outside the trim: kept, not heard */
+.pad-sub-list input { flex: 1 1 0; min-width: 3.4rem; }
+.pad-sub-list .btn { flex: none; min-width: 1.9rem; min-height: 2rem; padding: 0.2rem 0.3rem; }
+.pad-subs textarea { flex: 1 1 100%; width: 100%; min-width: 0; padding: 0.2rem 0.4rem; resize: vertical; }
+.pad-sub-new { display: flex; flex-wrap: wrap; gap: 0.4rem; width: 100%; }
 .no-audio .audio-only { display: none; }  /* an action pad plays nothing */
 .pad-action { min-width: 0; }
 .pad-action-form { width: 100%; min-width: 0; display: flex; flex-direction: column; align-items: flex-start; gap: 0.45rem; }

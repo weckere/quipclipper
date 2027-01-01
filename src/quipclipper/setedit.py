@@ -46,6 +46,12 @@ PICTURE_EXTS = ("png", "jpg", "jpeg", "gif", "webp", "bmp")
 PICTURE_LAYERS = ("underlay", "overlay")
 PICTURE_FITS = ("fill", "fit")
 PICTURE_OPACITY = 0.35
+# A tile's subtitles (its ``cues``), LeadStinger's limits: it cuts or drops what is past them.
+LINES_MAX = 2000
+LINE_CHARS = 500
+LINE_WORDS = 200
+WORD_CHARS = 64
+WORD_MIN = 0.02       # seconds
 
 # The tile fields the editor changes, and what each takes. Each is written the way
 # LeadStinger writes it: a field at its default is left out.
@@ -456,6 +462,155 @@ def _marker(tile: dict, op: dict) -> None:
         tile.pop("markers", None)
 
 
+# LeadStinger's white space and control characters, spelled out: Python's and JavaScript's
+# own classes differ.
+_SPACES = re.compile("[ \t\v\f\x85\xa0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000]+")
+_CONTROLS = re.compile("[\x00-\x1f\x7f-\x9f]")
+
+
+def _line_text(value: Any) -> str:
+    """A subtitle line's text as LeadStinger keeps it: its rows, each word apart by one
+    space, no control characters."""
+    if not isinstance(value, str):
+        raise EditError(f"a subtitle line's text must be text, not {value!r}")
+    rows = []
+    for row in re.split("\r\n|\r|\n", value):
+        words = [_CONTROLS.sub("", w)[:WORD_CHARS] for w in _SPACES.split(row)]
+        rows.append(" ".join(w for w in words if w))
+    text = "\n".join(r for r in rows if r)
+    if not text:
+        raise EditError("a subtitle line needs some text")
+    if len(text) > LINE_CHARS or len(_words_in(text)) > LINE_WORDS:
+        raise EditError(f"a subtitle line has at most {LINE_CHARS} characters and {LINE_WORDS} words")
+    return text
+
+
+def _words_in(text: str) -> list[str]:
+    return re.split("[ \n]", text)
+
+
+def _timed_words(line: dict) -> list[dict]:
+    """A copy of the line's word timings; none when it has none that can be read."""
+    words = line.get("words")
+    if not isinstance(words, list) or not all(
+            isinstance(w, dict) and _is_num(w.get("start")) and _is_num(w.get("end")) for w in words):
+        return []
+    return [dict(w) for w in words]
+
+
+def _keep_source(line: dict) -> None:
+    """Before a line's first change, keep its timing as its source gave it: LeadStinger's
+    Reset goes back to it, and a new copy from the source finds the line by it."""
+    if line.get("source_timing") is None and _is_num(line.get("start")) and _is_num(line.get("end")):
+        words = _timed_words(line)
+        line["source_timing"] = {"start": line["start"], "end": line["end"],
+                                 **({"words": words} if words else {})}
+
+
+def _retime(line: dict, op: dict) -> None:
+    """Move the line whole to ``at``, or its ``start`` or ``end``. Its first and last words
+    keep to the line's ends, and words placed here are marked so (``aligned``)."""
+    old = line.get("start"), line.get("end")
+    words = _timed_words(line)
+    if op.get("at") is not None:
+        if op.get("start") is not None or op.get("end") is not None:
+            raise EditError("a subtitle line is moved by its at, or by its start and end")
+        if not all(map(_is_num, old)):
+            raise EditError("the line's times can't be read: give it a start and an end")
+        start = _num(op["at"], 0, 1e7, "at")
+        by = start - old[0]
+        end = _num(old[1] + by, 0, 1e7, "at")
+        for w in words:
+            w["start"], w["end"] = (_num(w[k] + by, 0, 1e7, "at") for k in ("start", "end"))
+    else:
+        start, end = (v if op.get(k) is None else _num(op[k], 0, 1e7, k)
+                      for k, v in zip(("start", "end"), old))
+        if not _is_num(start) or not _is_num(end):
+            raise EditError("the line's times can't be read: give it a start and an end")
+        if words and start != old[0]:
+            words[0]["start"] = start
+        if words and end != old[1]:
+            words[-1]["end"] = end
+    if (start, end) == old:
+        return
+    if end - start < WORD_MIN:
+        raise EditError("a subtitle line must end after it starts")
+    if words and op.get("at") is None and min(
+            words[0]["end"] - words[0]["start"], words[-1]["end"] - words[-1]["start"]) < WORD_MIN:
+        raise EditError("the line's first or last word would have no time left: move the "
+                        "whole line (at), or time its words in LeadStinger")
+    _keep_source(line)
+    line["start"], line["end"] = start, end
+    if words:
+        line["words"], line["aligned"] = words, True
+
+
+def _retext(line: dict, value: Any) -> None:
+    """Give the line other text. The same number of words keep their times; otherwise the
+    word timings go, and LeadStinger spreads the words over the line until they are timed."""
+    text = _line_text(value)
+    if text == line.get("text"):
+        return
+    _keep_source(line)
+    typed, words = _words_in(text), _timed_words(line)
+    if words and len(words) == len(typed):
+        line["words"] = [{**w, "text": t} for w, t in zip(words, typed)]
+    else:
+        line.pop("words", None)
+        line.pop("aligned", None)
+    line["text"] = text
+    # A machine-made line someone retyped is theirs: a later transcription leaves it alone.
+    if line.get("machine") is not None and line["machine"] is not False:
+        del line["machine"]
+        line["added"] = True
+
+
+def line_end(lines: list[dict], at: float, words: int) -> float:
+    """Where a new line of ``words`` words starting at ``at`` ends: about 0.3 s a word (0.8
+    to 6 s), or where the next line with room before it starts (LeadStinger's rule)."""
+    nexts = [x["start"] for x in lines if _is_num(x.get("start")) and x["start"] >= at + WORD_MIN * words]
+    return _num(min([at + min(max(0.3 * words, 0.8), 6.0), *nexts]), 0, 1e7, "end")
+
+
+def _subtitle(tile: dict, op: dict) -> None:
+    """Add, change or remove one of the tile's subtitle lines, kept in time order."""
+    lines, do = _listed(tile, "cues", "subtitle line"), op.get("do")
+    if do == "add":
+        if len(lines) >= LINES_MAX:
+            raise EditError(f"a tile has at most {LINES_MAX} subtitle lines")
+        text, start = _line_text(op.get("text")), _num(op.get("start"), 0, 1e7, "start")
+        n = len(_words_in(text))
+        end = line_end(lines, start, n) if op.get("end") is None else _num(op["end"], 0, 1e7, "end")
+        if end - start < WORD_MIN * n - 0.001:
+            raise EditError(f"the line needs at least {WORD_MIN * n:.2f} s for its words")
+        # ``added`` keeps it when LeadStinger takes a new copy of the subtitles.
+        lines.append({"start": start, "end": end, "text": text, "added": True})
+    elif do in ("set", "remove"):
+        n = _nth(lines, op.get("line"), "subtitle line")
+        line = copy.deepcopy(lines.pop(n))
+        if do == "set":
+            times = any(op.get(k) is not None for k in ("at", "start", "end"))
+            if not times and op.get("text") is None:
+                raise EditError("a subtitle line is changed by its text, start, end or at")
+            if times:
+                _retime(line, op)
+            if op.get("text") is not None:
+                _retext(line, op["text"])
+            lines.insert(n, line)
+    elif do == "clear":
+        if not lines:
+            raise EditError("the tile has no subtitles")
+        lines = []
+    else:
+        raise EditError(f"a subtitle line is added, set or removed, not {do!r}")
+    lines.sort(key=lambda x: tuple(x[k] if _is_num(x.get(k)) else math.inf for k in ("start", "end")))
+    if lines:
+        tile["cues"] = lines
+    else:
+        tile.pop("cues", None)
+        tile.pop("cues_source", None)  # as LeadStinger: no lines, no source
+
+
 def _action_kind(value: Any) -> str:
     if value not in ACTION_KINDS:
         raise EditError(f"an action is one of {', '.join(ACTION_KINDS)}, not {value!r}")
@@ -574,6 +729,12 @@ def apply(manifest: dict, op: dict) -> dict:
       {"op": "marker", "tile": i, "do": "add", "at": seconds, "name": n}   (name optional)
       {"op": "marker", "tile": i, "do": "set", "marker": k, "at": seconds, "name": n}  (either)
       {"op": "marker", "tile": i, "do": "remove", "marker": k}
+      {"op": "subtitle", "tile": i, "do": "add", "start": seconds, "end": seconds, "text": t}
+                                               (without an end, as long as it takes to say)
+      {"op": "subtitle", "tile": i, "do": "set", "line": k, "text": t, "start": seconds,
+       "end": seconds}                         (any of them), or "at": seconds (move it whole)
+      {"op": "subtitle", "tile": i, "do": "remove", "line": k}
+      {"op": "subtitle", "tile": i, "do": "clear"}       every line
       {"op": "action", "tile": i, "do": "set", "kind": k, "fade": seconds}   (either; k one of
                                                ACTION_KINDS; a tile without a clip only)
       {"op": "action", "tile": i, "do": "remove"}
@@ -619,6 +780,8 @@ def apply(manifest: dict, op: dict) -> dict:
         set_field(s["tiles"][_tile(s, op.get("tile"))], op.get("field"), op.get("value"))
     elif kind == "marker":
         _marker(s["tiles"][_tile(s, op.get("tile"))], op)
+    elif kind == "subtitle":
+        _subtitle(s["tiles"][_tile(s, op.get("tile"))], op)
     elif kind == "action":
         _action(s["tiles"][_tile(s, op.get("tile"))], op)
     elif kind == "target":
@@ -694,6 +857,12 @@ set TILE FIELD=VALUE      FIELD one of title, emoji, color, trim_start, trim_end
 marker TILE add SECONDS [NAME]    a named point to jump to, in seconds into the clip
 marker TILE set N at=SECONDS      move marker N (they are in time order), or name=NAME
 marker TILE remove N
+subtitle TILE add START[,END] TEXT    a line spoken in the clip, in seconds into it; without
+                          END it lasts as long as its words take (\\n in TEXT: a new row)
+subtitle TILE set N text=TEXT     retype line N (they are in time order), or start=SECONDS,
+                          end=SECONDS, or at=SECONDS (move it whole, its words too)
+subtitle TILE remove N
+subtitle TILE clear       take every subtitle line off
 action TILE kind=KIND     what an action pad does: play (a group), fade, stop, pause or
                           play_on; a pad without a clip becomes one
 action TILE fade=SECONDS  how long a fade takes (0-60)
@@ -708,7 +877,7 @@ add media/SHA.EXT [TITLE] a new tile at the end (sets.add-media first)
 add action KIND [TITLE]   a new action pad at the end
 file TILE media/SHA.EXT   the tile's new clip
 name NAME                 rename the set
-Tiles, rows, slots, markers and targets count from 0; places are for the grid with the moved tile taken out.
+Tiles, rows, slots, markers, subtitle lines and targets count from 0; places are for the grid with the moved tile taken out.
 A JSON object ({"op": "move", ...}) is taken as it is."""
 
 
@@ -780,6 +949,22 @@ def parse_op(text: str) -> dict:
         if args[1] == "set" and last and last[0].split("=", 1)[0] in ("at", "name") and "=" in last[0]:
             key, value = last[0].split("=", 1)
             return {**op, "marker": num(args[2]), key: value}
+    if verb == "subtitle" and args[1:] == ["clear"]:
+        return {"op": "subtitle", "tile": num(args[0]), "do": "clear"}
+    if verb == "subtitle" and len(args) >= 3:
+        op = {"op": "subtitle", "tile": num(args[0]), "do": args[1]}
+        last = rest.split(None, 3)[3:]
+        if args[1] == "add" and last:
+            start, comma, end = args[2].partition(",")
+            return {**op, "start": start, **({"end": end} if comma else {}),
+                    "text": last[0].replace("\\n", "\n")}
+        if args[1] == "remove" and not last:
+            return {**op, "line": num(args[2])}
+        if args[1] == "set" and last:
+            key, eq, value = last[0].partition("=")
+            if eq and key in ("text", "start", "end", "at"):
+                return {**op, "line": num(args[2]),
+                        key: value.replace("\\n", "\n") if key == "text" else value}
     if verb == "action" and len(args) == 2:
         if args[1] == "off":
             return {"op": "action", "tile": num(args[0]), "do": "remove"}

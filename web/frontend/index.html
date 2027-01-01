@@ -449,6 +449,16 @@
                 <ul id="pad-marker-list" class="pad-marker-list" aria-label="Markers"></ul>
                 <button type="button" id="pad-marker-add" class="btn ghost pad-edit" data-action="sets.edit" title="Add a named point to jump to: where the pad is playing now, or at its trim start">Add marker</button>
               </fieldset>
+              <fieldset class="pad-options pad-markers pad-subs audio-only">
+                <legend>Subtitles</legend>
+                <p id="pad-sub-source" class="muted set-help"></p>
+                <ul id="pad-sub-list" class="pad-sub-list" aria-label="Subtitle lines"></ul>
+                <div class="pad-sub-new">
+                  <textarea id="pad-sub-text" rows="1" maxlength="500" aria-label="Text of a new subtitle line" placeholder="A line spoken in the clip" data-action="sets.edit" title="What is said; Add line puts it where the pad is playing now, or at its trim start"></textarea>
+                  <button type="button" id="pad-sub-add" class="btn ghost pad-edit" data-action="sets.edit" title="Add this line where the pad is playing now, or at its trim start">Add line</button>
+                </div>
+                <button type="button" id="pad-sub-clear" class="btn ghost pad-edit" data-action="sets.edit" title="Take every subtitle line off this pad (Undo brings them back)">Remove all</button>
+              </fieldset>
               <fieldset id="pad-action" class="pad-options pad-action" hidden>
                 <legend>Action</legend>
                 <button type="button" id="pad-action-add" class="btn ghost pad-edit" data-action="sets.edit" title="Make this empty pad act on other pads: fade, stop, pause or play them">Make it an action pad</button>

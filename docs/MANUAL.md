@@ -460,6 +460,13 @@ narrow pad, so its longest word fits on one line.
   drag its flag at the bottom of the waveform (or use the arrow keys on it). The list stays in
   time order, and two markers of a pad can't have the same name. **▶** plays from a marker (not
   from one that is trimmed off), **×** removes it.
+- **Subtitles.** The lines spoken in the clip, each with its start and end in seconds into the
+  clip, whatever the trim (a line that is trimmed off is dimmed). Retype a line, type its times,
+  move it whole by 0.1 s with **←** and **→**, play from it with **▶**, or take it off with
+  **×**. To add one, type it in the box and press **Add line**: it goes where the pad is playing
+  now, or at its trim start. **Remove all** takes every line off. Word timings a line has stay
+  when it is moved, or retyped with the same number of words; LeadStinger is where single words
+  are timed. **Replace clip…** keeps the lines, so check them against the new clip.
 - **Action pads.** A pad that plays no clip but acts on other pads when pressed in LeadStinger.
   **Add action pad** puts one at the end of the set (an empty pad has **Make it an action
   pad**). Choose what it does: **Play (a group)**, **Fade out** (over up to 60 s), **Stop**,
@@ -474,8 +481,8 @@ narrow pad, so its longest word fits on one line.
   LeadStinger would: from its trim start to its trim end, at its volume and gain, with its
   fades, looping when it loops. Play again to stop. A vamp loops until **Play on**, beside its
   times, lets it go.
-- **Everything else is kept.** Settings the editor doesn't show (hotkeys, cues and
-  subtitles, outputs and sends, OSC and MIDI messages, notes
+- **Everything else is kept.** Settings the editor doesn't show (hotkeys,
+  cue waits and links, outputs and sends, OSC and MIDI messages, notes
   and any field a newer LeadStinger adds) go back exactly as they were; the inspector lists
   the ones a pad has. Change them in LeadStinger. An action pad that targets other pads keeps
   pointing at the same pads when you move them, also when they are in another set kept here.
@@ -522,6 +529,12 @@ file `sets.add-media` uploaded, or `off`), `picture_fit` (`fill` or `fit`), `pic
 `sets.add-media` uploaded, and `name NAME` renames the set. `marker TILE add SECONDS [NAME]`
 adds a marker, `marker TILE set N at=SECONDS` (or `name=NAME`) changes marker N, and
 `marker TILE remove N` removes it; markers count from 0 in time order.
+
+`subtitle TILE add START[,END] TEXT` adds a subtitle line (without END it lasts as long as its
+words take to say; `\n` in TEXT starts a new row), `subtitle TILE set N text=TEXT` retypes line N,
+`start=SECONDS` or `end=SECONDS` moves one end and `at=SECONDS` the whole line,
+`subtitle TILE remove N` removes it and `subtitle TILE clear` all of them; lines count from 0 in
+time order.
 
 `add action KIND [TITLE]` adds an action pad (`play`, `fade`, `stop`, `pause` or `play_on`),
 `action TILE kind=KIND` and `action TILE fade=SECONDS` change one, and `action TILE off` takes

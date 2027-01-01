@@ -321,6 +321,99 @@ def test_bad_marker_spellings_are_refused(text):
         se.parse_op(text)
 
 
+def subs(m: dict, **op) -> list[dict]:
+    """Tile 0's subtitle lines after one operation on them."""
+    return se.apply(m, {"op": "subtitle", "tile": 0, **op})["sets"][0]["tiles"][0].get("cues")
+
+
+def test_subtitle_lines_are_added_in_time_order():
+    one, two = {"start": 1.0, "end": 2.0, "text": "One", "new": 1}, {"start": 4.0, "end": 5.0, "text": "Two"}
+    m = one_tile(cues=[one, two], cues_source={"kind": "srt"})
+    got = subs(m, do="add", start="2.5", end=3, text="  Make\tit \r\n\n so\x07 ")
+    assert got == [one, {"start": 2.5, "end": 3, "text": "Make it\nso", "added": True}, two]
+    # Without an end: 0.3 s a word, 0.8 to 6 s, or up to the next line.
+    assert subs(m, do="add", start=2, text="a")[1]["end"] == 2.8
+    assert subs(m, do="add", start=5, text="a b c d e")[2]["end"] == 6.5
+    assert subs(m, do="add", start=3, text="a b c d e")[1]["end"] == 4
+    assert subs(one_tile(), do="add", start=0, text="First")[0]["added"] is True
+    for bad in ({"text": "x"}, {"start": 1, "text": " "}, {"start": 1, "text": None}, {"start": 1, "text": "words " * 100},
+                {"start": 1, "text": "x " * 201}, {"start": 1, "end": 1, "text": "x"},
+                {"start": 1, "end": 1.05, "text": "a b c d"}):
+        with pytest.raises(se.EditError):
+            subs(m, do="add", **bad)
+    with pytest.raises(se.EditError):
+        subs(one_tile(cues="later"), do="add", start=1, text="x")
+
+
+def test_a_subtitle_line_moves_with_its_words_and_remembers_its_source():
+    words = [{"start": 1.0, "end": 1.4, "text": "Make"}, {"start": 1.5, "end": 2.0, "text": "it", "p": 1}]
+    line = {"start": 1.0, "end": 2.0, "text": "Make it", "words": words, "new": 1}
+    m = one_tile(cues=[line, {"start": 1.2, "end": 1.3, "text": "Other"}])
+    was = {"start": 1.0, "end": 2.0, "words": words}
+    moved = subs(m, do="set", line=0, at=3)[1]
+    assert moved == {"start": 3, "end": 4, "text": "Make it", "new": 1, "aligned": True, "source_timing": was,
+                     "words": [{"start": 3, "end": 3.4, "text": "Make"}, {"start": 3.5, "end": 4, "text": "it", "p": 1}]}
+    edge = subs(m, do="set", line=0, start=0.5, end="2.5")[0]
+    assert (edge["words"][0]["start"], edge["words"][1]["end"], edge["source_timing"]) == (0.5, 2.5, was)
+    again = subs(one_tile(cues=[edge]), do="set", line=0, end=3)[0]
+    assert again["source_timing"] == was, "the source's own times, not the last ones"
+    plain = subs(m, do="set", line=1, end=1.8)[1]
+    assert plain == {"start": 1.2, "end": 1.8, "text": "Other", "source_timing": {"start": 1.2, "end": 1.3}}
+    assert subs(m, do="set", line=0, at=1) == m["sets"][0]["tiles"][0]["cues"], "nothing moved, nothing marked"
+    for bad in ({"start": 1.39}, {"end": 1.4}, {"end": 0.5}, {"at": 1, "end": 3}, {"at": "x"}, {}):
+        with pytest.raises(se.EditError):
+            subs(m, do="set", line=0, **bad)
+
+
+def test_a_retyped_subtitle_line_keeps_word_times_it_can():
+    words = [{"start": 1, "end": 1.4, "text": "Mace"}, {"start": 1.5, "end": 2, "text": "it"}]
+    line = {"start": 1, "end": 2, "text": "Mace it", "words": words, "aligned": True,
+            "machine": {"kind": "machine"}}
+    m = one_tile(cues=[line])
+    got = subs(m, do="set", line=0, text="Make\nit")[0]
+    assert [w["text"] for w in got["words"]] == ["Make", "it"] and got["words"][0]["end"] == 1.4
+    assert got["text"] == "Make\nit" and got["aligned"] and got["added"] and "machine" not in got
+    got = subs(m, do="set", line=0, text="Make it so")[0]
+    assert "words" not in got and "aligned" not in got and got["source_timing"]["words"] == words
+    assert subs(m, do="set", line=0, text="Mace it") == [line]
+
+
+def test_the_last_subtitle_line_takes_the_source_with_it():
+    a, b = {"start": 1, "end": 2, "text": "A"}, {"start": 3, "end": 4, "text": "B"}
+    m = one_tile(cues=[a, b], cues_source={"kind": "srt"}, kept=1)
+    got = se.apply(m, {"op": "subtitle", "tile": 0, "do": "remove", "line": 0})["sets"][0]["tiles"][0]
+    assert got["cues"] == [b] and got["cues_source"] == {"kind": "srt"}
+    for op in ({"do": "clear"},):
+        got = se.apply(m, {"op": "subtitle", "tile": 0, **op})["sets"][0]["tiles"][0]
+        assert "cues" not in got and "cues_source" not in got and got["kept"] == 1
+    assert subs(one_tile(cues=[a]), do="remove", line=0) is None
+    for bad in ({"do": "remove", "line": 2}, {"do": "jump"}):
+        with pytest.raises(se.EditError):
+            subs(m, **bad)
+    with pytest.raises(se.EditError):
+        subs(one_tile(), do="clear")
+
+
+@pytest.mark.parametrize("text, op", [
+    ("subtitle 0 add 1.5 Make it so", {"do": "add", "start": "1.5", "text": "Make it so"}),
+    ("subtitle 0 add 1.5,3 Make it\\nso", {"do": "add", "start": "1.5", "end": "3", "text": "Make it\nso"}),
+    ("subtitle 0 set 2 text=A = B", {"do": "set", "line": 2, "text": "A = B"}),
+    ("subtitle 0 set 2 at=3", {"do": "set", "line": 2, "at": "3"}),
+    ("subtitle 0 set 2 end=3.5", {"do": "set", "line": 2, "end": "3.5"}),
+    ("subtitle 0 remove 2", {"do": "remove", "line": 2}),
+    ("subtitle 0 clear", {"do": "clear"}),
+])
+def test_the_cli_spells_subtitle_operations(text, op):
+    assert se.parse_op(text) == {"op": "subtitle", "tile": 0, **op}
+
+
+@pytest.mark.parametrize("text", ["subtitle 0", "subtitle 0 add 1.5", "subtitle 0 set 1", "subtitle 0 set 1 color=red",
+                                  "subtitle 0 remove 1 2", "subtitle 0 clear 1", "subtitle 0 set 1 text"])
+def test_bad_subtitle_spellings_are_refused(text):
+    with pytest.raises(se.EditError):
+        se.parse_op(text)
+
+
 SID = "0f1e2d3c4b5a6978"
 
 

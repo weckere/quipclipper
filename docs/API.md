@@ -947,7 +947,10 @@ changes are those of `quipclipper sets.edit` (the same operations, in `setgrid.j
 the clip, in time order, each name once whatever its case), `picture` (`media/<sha256>.<ext>`, PNG, JPEG, GIF, WebP or
 BMP) with its `picture_layer` (`underlay` or `overlay`, to the waveform), `picture_fit` (`fill`
 or `fit`) and `picture_opacity` (0–1), all four written together and removed together as
-LeadStinger does, and, on a tile without a clip,
+LeadStinger does, `cues` (the clip's [subtitle lines](#subtitle-cues), in time order, at most
+2000 of 500 characters and 200 words; an edited line keeps its first times in `source_timing`
+`{start, end, words?}`, a line whose `words` were moved is `aligned`, a new one `added`, and a
+retyped one loses `machine`; `cues_source` goes with the last line) and, on a tile without a clip,
 `action` (`{"kind", "fade", "targets"}`: `kind` is `play`, `fade`, `stop`, `pause` or
 `play_on`, `fade` 0–60 seconds, and a target's `offset` 0–3600 seconds, left out at 0). An
 action tile's `targets` in the set itself are renumbered when tiles move. Every other field is sent

@@ -37,6 +37,8 @@
   // The pictures LeadStinger opens, and how it draws one, each with its default first.
   const PICTURE_EXTS = ["png", "jpg", "jpeg", "gif", "webp", "bmp"];
   const PICTURE_LAYERS = ["underlay", "overlay"], PICTURE_FITS = ["fill", "fit"], PICTURE_OPACITY = 0.35;
+  // A tile's subtitles (its `cues`), LeadStinger's limits: it cuts or drops what is past them.
+  const LINES_MAX = 2000, LINE_CHARS = 500, LINE_WORDS = 200, WORD_CHARS = 64, WORD_MIN = 0.02;
   const FIELDS = ["title", "emoji", "color", "trim_start", "trim_end", "volume", "muted",
     "gain_db", "fade_in", "fade_out", "loop", "hold", "pausable", "one_shot", "vamp",
     "picture", "picture_layer", "picture_fit", "picture_opacity"];
@@ -402,6 +404,122 @@
 
   const isObject = (v) => !!v && typeof v === "object" && !Array.isArray(v);
 
+  // LeadStinger's white space and control characters, spelled out as in setedit.py.
+  const SPACES = /[ \t\v\f\x85\xa0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000]+/;
+  const CONTROLS = /[\x00-\x1f\x7f-\x9f]/g;
+  const wordsIn = (text) => text.split(/[ \n]/);
+
+  /** A subtitle line's text as LeadStinger keeps it: its rows, each word apart by one space,
+   *  no control characters. */
+  function lineText(value) {
+    if (typeof value !== "string") throw new EditError(`a subtitle line's text must be text, not ${JSON.stringify(value)}`);
+    const text = value.split(/\r\n|\r|\n/)
+      .map((row) => row.split(SPACES).map((w) => [...w.replace(CONTROLS, "")].slice(0, WORD_CHARS).join("")).filter(Boolean).join(" "))
+      .filter(Boolean).join("\n");
+    if (!text) throw new EditError("a subtitle line needs some text");
+    if ([...text].length > LINE_CHARS || wordsIn(text).length > LINE_WORDS) {
+      throw new EditError(`a subtitle line has at most ${LINE_CHARS} characters and ${LINE_WORDS} words`);
+    }
+    return text;
+  }
+
+  /** A copy of the line's word timings; none when it has none that can be read. */
+  function timedWords(line) {
+    const { words } = line;
+    if (!Array.isArray(words) || !words.every((w) => isObject(w) && isNum(w.start) && isNum(w.end))) return [];
+    return words.map((w) => ({ ...w }));
+  }
+
+  /** Before a line's first change, keep its timing as its source gave it: LeadStinger's Reset
+   *  goes back to it, and a new copy from the source finds the line by it. */
+  function keepSource(line) {
+    if (line.source_timing != null || !isNum(line.start) || !isNum(line.end)) return;
+    const words = timedWords(line);
+    line.source_timing = { start: line.start, end: line.end, ...(words.length ? { words } : {}) };
+  }
+
+  /** Move the line whole to `at`, or its `start` or `end`. Its first and last words keep to
+   *  the line's ends, and words placed here are marked so (`aligned`). */
+  function retime(line, op) {
+    const unread = "the line's times can't be read: give it a start and an end";
+    const words = timedWords(line), last = words[words.length - 1];
+    let { start, end } = line;
+    if (op.at != null) {
+      if (op.start != null || op.end != null) throw new EditError("a subtitle line is moved by its at, or by its start and end");
+      if (!isNum(start) || !isNum(end)) throw new EditError(unread);
+      const to = num(op.at, 0, 1e7, "at"), by = to - start;
+      start = to;
+      end = num(end + by, 0, 1e7, "at");
+      for (const w of words) for (const k of ["start", "end"]) w[k] = num(w[k] + by, 0, 1e7, "at");
+    } else {
+      if (op.start != null) start = num(op.start, 0, 1e7, "start");
+      if (op.end != null) end = num(op.end, 0, 1e7, "end");
+      if (!isNum(start) || !isNum(end)) throw new EditError(unread);
+      if (last && start !== line.start) words[0].start = start;
+      if (last && end !== line.end) last.end = end;
+    }
+    if (start === line.start && end === line.end) return;
+    if (end - start < WORD_MIN) throw new EditError("a subtitle line must end after it starts");
+    if (last && op.at == null && Math.min(words[0].end - words[0].start, last.end - last.start) < WORD_MIN) {
+      throw new EditError("the line's first or last word would have no time left: move the whole line, or time its words in LeadStinger");
+    }
+    keepSource(line);
+    Object.assign(line, { start, end }, last ? { words, aligned: true } : {});
+  }
+
+  /** Give the line other text. The same number of words keep their times; otherwise the word
+   *  timings go, and LeadStinger spreads the words over the line until they are timed. */
+  function retext(line, value) {
+    const text = lineText(value);
+    if (text === line.text) return;
+    keepSource(line);
+    const typed = wordsIn(text), words = timedWords(line);
+    if (words.length && words.length === typed.length) line.words = words.map((w, k) => ({ ...w, text: typed[k] }));
+    else { delete line.words; delete line.aligned; }
+    line.text = text;
+    // A machine-made line someone retyped is theirs: a later transcription leaves it alone.
+    if (line.machine != null && line.machine !== false) { delete line.machine; line.added = true; }
+  }
+
+  /** Where a new line of `words` words starting at `at` ends: about 0.3 s a word (0.8 to 6 s),
+   *  or where the next line with room before it starts (LeadStinger's rule). */
+  function lineEnd(lines, at, words) {
+    const nexts = lines.map((x) => x.start).filter((s) => isNum(s) && s >= at + WORD_MIN * words);
+    return num(Math.min(at + Math.min(Math.max(0.3 * words, 0.8), 6), ...nexts), 0, 1e7, "end");
+  }
+
+  /** Add, change or remove one of the tile's subtitle lines, kept in time order. */
+  function editSubtitle(tile, op) {
+    let lines = listed(tile, "cues", "subtitle line");
+    if (op.do === "add") {
+      if (lines.length >= LINES_MAX) throw new EditError(`a tile has at most ${LINES_MAX} subtitle lines`);
+      const text = lineText(op.text), start = num(op.start, 0, 1e7, "start");
+      const n = wordsIn(text).length;
+      const end = op.end == null ? lineEnd(lines, start, n) : num(op.end, 0, 1e7, "end");
+      if (end - start < WORD_MIN * n - 0.001) throw new EditError(`the line needs at least ${(WORD_MIN * n).toFixed(2)} s for its words`);
+      // `added` keeps it when LeadStinger takes a new copy of the subtitles.
+      lines.push({ start, end, text, added: true });
+    } else if (op.do === "set" || op.do === "remove") {
+      const n = nth(lines, op.line, "subtitle line");
+      const line = { ...lines.splice(n, 1)[0] };
+      if (op.do === "set") {
+        const times = op.at != null || op.start != null || op.end != null;
+        if (!times && op.text == null) throw new EditError("a subtitle line is changed by its text, start, end or at");
+        if (times) retime(line, op);
+        if (op.text != null) retext(line, op.text);
+        lines.splice(n, 0, line);
+      }
+    } else if (op.do === "clear") {
+      if (!lines.length) throw new EditError("the tile has no subtitles");
+      lines = [];
+    } else throw new EditError(`a subtitle line is added, set or removed, not ${JSON.stringify(op.do)}`);
+    const when = (v) => (isNum(v) ? v : Infinity);
+    const order = (a, b) => (when(a) === when(b) ? 0 : when(a) - when(b));
+    lines.sort((a, b) => order(a.start, b.start) || order(a.end, b.end));
+    if (lines.length) tile.cues = lines;
+    else { delete tile.cues; delete tile.cues_source; }  // as LeadStinger: no lines, no source
+  }
+
   function actionKind(value) {
     if (!ACTION_KINDS.includes(value)) throw new EditError(`an action is one of ${ACTION_KINDS.join(", ")}, not ${JSON.stringify(value)}`);
     return value;
@@ -509,7 +627,7 @@
   }
 
   /** `manifest` with one operation applied (a new copy). The operations are the CLI's
-   *  (setedit.py apply): move, blank, unblank, remove, set, marker, action, target,
+   *  (setedit.py apply): move, blank, unblank, remove, set, marker, subtitle, action, target,
    *  add, file, name. */
   function apply(manifest, op) {
     const m = clone(manifest);
@@ -554,6 +672,9 @@
         break;
       case "marker":
         editMarker(s.tiles[tileIndex(s, op.tile)], op);
+        break;
+      case "subtitle":
+        editSubtitle(s.tiles[tileIndex(s, op.tile)], op);
         break;
       case "action":
         editAction(s.tiles[tileIndex(s, op.tile)], op);
@@ -746,7 +867,7 @@
   const api = {
     COLORS, COLOR_FILL, FIELDS, DEFAULT_COLUMNS, GAIN_DB_MAX, FADE_MAX, VAMP_MIN, ACTION_KINDS, PICTURE_EXTS, EditError,
     derive, put, find, take, gridOf, columnsOf, arrange, apply, pressOf, rowMove,
-    placeAfterTake, dropAt, staysPut, titleSize, trimOf, vampOf, pictureOf, playPos,
+    placeAfterTake, dropAt, staysPut, titleSize, trimOf, vampOf, pictureOf, playPos, lineEnd, wordsIn,
     targetNames, kindOf,
   };
   if (typeof module !== "undefined" && module.exports) module.exports = api;

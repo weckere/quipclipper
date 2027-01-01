@@ -1208,7 +1208,7 @@ way LeadStinger arranges its own board, without a model of a tile:
   both on the same seeded edits and compares them, and Ctrl/⌘+arrow is LeadStinger's
   `row_move`.
 - *Operations on the manifest as read.* Each change (move, blank, unblank, remove, set a
-  field, a marker, an action, a target, add, a new clip, rename) is a pure function from manifest to manifest that touches
+  field, a marker, a subtitle line, an action, a target, add, a new clip, rename) is a pure function from manifest to manifest that touches
   only its own fields, written as LeadStinger writes them (a default is left out); every
   other field goes back as it came. Two exceptions: an action tile's `targets` in its own set
   name tiles by place, so they are renumbered when tiles move; and a trim start moved into a
@@ -1233,6 +1233,16 @@ way LeadStinger arranges its own board, without a model of a tile:
   before it uploads it, as LeadStinger does, so a damaged one never replaces a good one. The
   board draws it under the title whichever its layer: the layer is relative to the waveform,
   which these pads don't draw.
+- *Subtitles are edited by the line, with LeadStinger's marks* (D-206). Its editor keeps a
+  line's own timing in `source_timing` at the first change, marks lines added there `added` and
+  words placed by hand `aligned`, and takes `machine` off a retyped line; by those a later
+  transcription or a new copy from the source leaves the work alone, so the operations write
+  the same. Retyping with as many words as before keeps the word timings; otherwise they go, and
+  LeadStinger spreads the words evenly. Moving a line's start or end takes its first or last word
+  along, and is refused when that leaves the word no time; `at` moves the line and its words
+  whole. Timing single words stays in LeadStinger, whose waveform lane and onset finder it needs.
+  A text box for the whole pad was the alternative: it loses the timings and every line's other
+  fields.
 - *Pads are dragged by pointer events.* The browser's own drag and drop never starts from a
   touch, so mouse, pen and finger share one path, and `setgrid.js` `dropAt` turns a point on
   the drawn board into a place (a pure function, tested under node). A mouse drags after a

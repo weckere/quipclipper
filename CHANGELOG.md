@@ -178,6 +178,11 @@ Every commit on `dev` that changes behaviour adds a line under **Unreleased**;
   whether it fills the pad or shows whole, its layer and its opacity. CLI: `sets.add-media`,
   then `sets.edit SET -o "set 0 picture=media/SHA.png"` (or `off`), `set 0 picture_fit=fit`,
   `picture_layer=overlay`, `picture_opacity=0.5`.
+- **The set editor shows and edits a pad's subtitles**, the lines spoken in its clip: retype
+  one, type its start and end, move it whole, play from it, add one where the pad is playing,
+  remove one or all. CLI: `sets.edit SET -o "subtitle 0 add 1.5,3 Make it so"`,
+  `subtitle 0 set 1 text=Engage` (or `start=`, `end=`, `at=`), `subtitle 0 remove 1`,
+  `subtitle 0 clear`. Word timings stay where they can, and every other field of a line.
 
 ## [0.12.0] - 2026-12-11
 
