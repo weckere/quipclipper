@@ -341,6 +341,29 @@ video.audio-only {
   background: linear-gradient(180deg, var(--surface), var(--sunken));
 }
 
+/* The crop box (M20): the layer covers the picture inside the player (app.js places it), the
+   box is what the clip keeps, and its shadow dims the rest. Only the box takes the pointer. */
+.player-box { position: relative; }
+.crop-layer { position: absolute; overflow: hidden; pointer-events: none; }
+.crop-box {
+  position: absolute; pointer-events: auto; cursor: move; touch-action: none;
+  box-shadow: 0 0 0 200vmax #000a; border: 2px solid var(--accent);
+}
+.crop-box:focus-visible { outline: 2px solid var(--text); outline-offset: -5px; }
+.crop-box.fixed { pointer-events: none; }
+.crop-grip { position: absolute; width: 26px; height: 26px; touch-action: none; }
+.crop-box:not(.custom) .crop-grip { display: none; }
+.crop-grip::before {
+  content: ""; position: absolute; width: 12px; height: 12px;
+  background: var(--accent); border: 1px solid #000; border-radius: 3px;
+}
+.crop-grip[data-grip^="n"] { top: -2px; } .crop-grip[data-grip^="s"] { bottom: -2px; }
+.crop-grip[data-grip$="w"] { left: -2px; } .crop-grip[data-grip$="e"] { right: -2px; }
+.crop-grip[data-grip^="n"]::before { top: 0; } .crop-grip[data-grip^="s"]::before { bottom: 0; }
+.crop-grip[data-grip$="w"]::before { left: 0; } .crop-grip[data-grip$="e"]::before { right: 0; }
+.crop-grip[data-grip="nw"], .crop-grip[data-grip="se"] { cursor: nwse-resize; }
+.crop-grip[data-grip="ne"], .crop-grip[data-grip="sw"] { cursor: nesw-resize; }
+
 /* Official YouTube embed: same box as the <video> it stands in for. */
 .yt-embed iframe {
   width: 100%; aspect-ratio: 16 / 9; height: auto; border: 0;
@@ -461,6 +484,11 @@ input[type="checkbox"].switch:disabled { cursor: default; }
 /* Exact (re-encode) in the clip options: the same size and colour as Before / After / Format. */
 .clip-options .checkbox-label { font-size: 0.8rem; color: var(--dim); }
 .still-opt { display: inline-flex; align-items: center; gap: 0.4rem; }
+.crop-opt, .crop-fields { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 0.3rem 0.5rem; }
+.crop-opt { font-size: 0.8rem; color: var(--dim); }
+.crop-opt[hidden], .crop-fields[hidden] { display: none; }
+.crop-opt select, .crop-opt input { margin-top: 0; font-size: 0.82rem; }
+.crop-opt input { width: 4.2rem; }
 .still-opt[hidden] { display: none; }  /* .video-only-opt hides it for audio files */
 .clip-btn[disabled] { opacity: 0.45; cursor: default; }
 

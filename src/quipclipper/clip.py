@@ -28,6 +28,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from quipclipper import waveform
+from quipclipper.crop import Crop, crop_filters
 from quipclipper.waveform import pan_filter
 from quipclipper.models import Cue, Match, format_timestamp
 
@@ -353,22 +354,45 @@ def render_clip_ass(cues: list[Cue], *, window_start: float, window_end: float,
         *events, ""])
 
 
-def _shown_frame(source: str | Path) -> tuple[int, int]:
-    """The size of the first video stream as it is shown: pixel shape and rotation applied."""
+def _picture_size(source: str | Path, selector: str = "v:0") -> tuple[int, int, bool] | None:
+    """The size a video stream is shown at (pixel shape and rotation applied) and whether its
+    pixels are square already. None when there is no such stream, or its size is unknown."""
     streams = _probe_streams(
-        source, "v:0", fields="width,height,sample_aspect_ratio:stream_side_data=rotation")
+        source, selector,
+        fields="width,height,sample_aspect_ratio:stream_side_data=rotation")
     try:
         info = streams[0]
         w, h = int(info["width"]), int(info["height"])
         num, _, den = info.get("sample_aspect_ratio", "1:1").partition(":")
+        square = True
         if int(num) > 0 and int(den) > 0:
+            square = int(num) == int(den)
             w = round(w * int(num) / int(den))
         turn = next((d["rotation"] for d in info.get("side_data_list", ()) if "rotation" in d), 0)
     except (IndexError, KeyError, ValueError, TypeError):
-        return _BURN_FRAME
+        return None
     if w <= 0 or h <= 0:
-        return _BURN_FRAME
-    return (h, w) if round(turn) % 180 else (w, h)
+        return None
+    return (h, w, square) if round(turn) % 180 else (w, h, square)
+
+
+def _shown_frame(source: str | Path) -> tuple[int, int]:
+    """The size of the first video stream as it is shown, or a usual one when unknown."""
+    size = _picture_size(source)
+    return size[:2] if size else _BURN_FRAME
+
+
+def plan_crop(source: str | Path, crop: Crop) -> tuple[list[str], tuple[int, int]]:
+    """:func:`crop_filters` for ``source``. RuntimeError when it has no video (cover art
+    isn't video) or the crop is too small in it."""
+    size = _picture_size(source, "V:0")
+    if size is None:
+        name = "This source" if _is_url(source) else Path(source).name
+        raise RuntimeError(f"{name} has no video, so there is nothing to crop.")
+    try:
+        return crop_filters(crop, size[:2], size[2])
+    except ValueError as exc:
+        raise RuntimeError(str(exc)) from None
 
 
 def _ass_filter(path: str | Path, frame: tuple[int, int]) -> str:
@@ -531,8 +555,12 @@ def _ffmpeg_args(
     aux_audio: str | None = None,
     audio_rates: list[int] | None = None,
     burn_filter: str | None = None,
+    crop: list[str] | None = None,
 ) -> list[str]:
     """The ffmpeg command for one cut.
+
+    ``crop`` (:func:`plan_crop`'s filters) comes first in a re-encoded video or a GIF, so
+    the subtitles are drawn on, and the GIF's width is that of, the cropped picture.
 
     ``burn_filter`` (:func:`_ass_filter`) draws subtitles into a re-encoded video. Its
     times count from ``rng.start``: with ``-ss`` before ``-i`` a decoded frame at the
@@ -575,7 +603,7 @@ def _ffmpeg_args(
 
     if kind == "gif":
         # Scale and cap fps; height -1 preserves aspect ratio. Always re-encoded.
-        vf = f"fps={fps},scale={width}:-1:flags=lanczos"
+        vf = ",".join([*(crop or []), f"fps={fps}", f"scale={width}:-1:flags=lanczos"])
         return head + inputs + dur + ["-an", "-vf", vf, out_arg]
 
     if kind == "audio" and audio_codec is not None:
@@ -631,16 +659,17 @@ def _ffmpeg_args(
         maps += trims
     else:
         maps = ["-map", "0:v:0?"] + _audio_map_args(audio_indices, optional=True)
+    draw = [*(crop or []), *([burn_filter] if burn_filter else [])]
     if video_encoder == "h264_vaapi":
         # Intel Quick Sync via VAAPI: initialise the render node, upload frames to
         # the GPU, and encode there. cut_clip retries on libx264 if this fails.
         dev = ["-vaapi_device", vaapi_device] if vaapi_device else []
         return (head + dev + inputs + dur + maps
-                + ["-vf", ",".join(filter(None, [burn_filter, "format=nv12,hwupload"])),
+                + ["-vf", ",".join([*draw, "format=nv12,hwupload"]),
                    "-c:v", "h264_vaapi", "-qp", "24",
                    "-c:a", "aac", "-movflags", "+faststart", out_arg])
-    burn = ["-vf", burn_filter] if burn_filter else []
-    return (head + inputs + dur + maps + burn
+    vf = ["-vf", ",".join(draw)] if draw else []
+    return (head + inputs + dur + maps + vf
             + ["-c:v", "libx264", "-c:a", "aac", "-movflags", "+faststart", out_arg])
 
 
@@ -661,6 +690,7 @@ def cut_clip(
     vaapi_device: str | None = None,
     aux_audio: str | None = None,
     burn_cues: list[Cue] | None = None,
+    crop: Crop | None = None,
 ) -> Path:
     """Cut `source` between `rng.start` and `rng.end` into the chosen `kind`.
 
@@ -673,6 +703,9 @@ def cut_clip(
     `burn_cues` (a re-encoded video clip only) are drawn into the picture, at their times
     in the source: those inside the cut, in one plain style (:func:`render_clip_ass`).
     Everything else about the clip is as without them. Needs an ffmpeg with libass.
+
+    `crop` (a re-encoded video clip or a GIF) keeps just that part of the picture, with even
+    sides; burned-in lines are laid out inside it. A source with no video fails.
 
     `audio_codec` (``"wav"`` or ``"flac"``, audio kind only) overrides copy/encode
     mode with a **full-mix lossless re-encode**: one audio stream is decoded and
@@ -695,6 +728,8 @@ def cut_clip(
         raise ValueError(f"audio_codec must be one of {sorted(FULLMIX_AUDIO)}, got {audio_codec!r}")
     if burn_cues is not None and (kind != "video" or lossless):
         raise ValueError("burn_cues needs a re-encoded video clip (kind='video', lossless=False)")
+    if crop is not None and kind != "gif" and (kind != "video" or lossless):
+        raise ValueError("crop needs a GIF or a re-encoded video clip (kind='video', lossless=False)")
     if shutil.which("ffmpeg") is None:
         raise RuntimeError("ffmpeg not found on PATH. Install ffmpeg to cut clips.")
     if is_url:
@@ -702,6 +737,8 @@ def cut_clip(
             raise ValueError("out is required when cutting from a URL source.")
     elif not source.exists():
         raise RuntimeError(f"Video file not found: {source}")
+
+    crop_chain, frame = plan_crop(source, crop) if crop is not None else (None, None)
 
     if out is None:
         if kind == "audio" and audio_codec is not None:
@@ -755,7 +792,7 @@ def cut_clip(
     burn_file: Path | None = None
     burn_filter = None
     if burn_cues:
-        frame = _shown_frame(source)
+        frame = frame or _shown_frame(source)
         ass = render_clip_ass(burn_cues, window_start=rng.start, window_end=rng.end, frame=frame)
         if ass is not None:
             with tempfile.NamedTemporaryFile("w", suffix=".ass", delete=False,
@@ -771,7 +808,7 @@ def cut_clip(
             audio_codec=audio_codec,
             default_sub_index=default_sub_track, sub_count=sub_count,
             video_encoder=enc, vaapi_device=dev, aux_audio=aux_audio,
-            audio_rates=audio_rates, burn_filter=burn_filter,
+            audio_rates=audio_rates, burn_filter=burn_filter, crop=crop_chain,
         )
     try:
         try:

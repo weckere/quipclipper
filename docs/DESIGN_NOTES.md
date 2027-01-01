@@ -306,7 +306,25 @@ to the listing's contract).
   assumes BT.601), and a JPEG is written in the BT.601 full range its readers assume. HDR
   isn't tone-mapped, as in a re-encoded clip.
 - *The switch.* The web app has no second subtitle switch: **Burn in subtitles** covers the
-  clip and the frame.
+  clip and the frame. So does **Crop**.
+
+**Cropping** (D-204; `crop`, `crop_at`, `--crop`, `crop.py`) joins burn-in on the re-encode
+path: opt-in, and refused with `lossless: true`.
+
+- *Two strings, in percent.* `crop` is a ratio placed by `crop_at`, or a rectangle. Percentages
+  of the picture as shown mean the same on any resolution, across a batch, and on the browser's
+  preview, which may be scaled down; pixels wouldn't. `crop_at` counts in the room the box
+  leaves, like CSS `object-position`, so 0 and 100 are the edges whatever the shape.
+- *Order.* Square pixels, then the crop, then the subtitles, then the encoder (for a GIF: then
+  its frame rate and width). Squaring first gives a DVD's crop the shape asked for even where
+  the pixel shape is ignored; drawing after it lets `render_clip_ass` take the crop as its
+  frame, so size, margins and line breaks fit it.
+- *Even numbers.* Width, height and offsets are rounded to even ones: 4:2:0 video stores
+  colour for two by two pixels. A ratio can be off by a pixel for it.
+- *Audio-only sources are refused.* Burn-in is dropped when such a source is cut as audio; a
+  crop asked for and silently not made would pass unnoticed.
+- *The box in the browser* does the same arithmetic (`cropBox` in `app.js`); a test runs both
+  on the same cases.
 
 ---
 

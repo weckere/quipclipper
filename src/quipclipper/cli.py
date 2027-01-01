@@ -82,6 +82,7 @@ from quipclipper.mkv import (
     is_matroska,
     mkvmerge_available,
 )
+from quipclipper.crop import parse_crop
 from quipclipper.models import Match
 from quipclipper.naming import clip_template_context, render_clip_template, resolve_template
 from quipclipper.search import search
@@ -1116,6 +1117,19 @@ def clip(
              "the lines the search reads (--track or --subs picks others), in one plain "
              "style. Always re-encodes, so not with --lossless.",
     ),
+    crop: Optional[str] = typer.Option(
+        None,
+        "--crop",
+        help="Crop the picture of a video clip or GIF: a ratio (9:16, 1:1, 4:5, 16:9 or any "
+             "W:H), or a rectangle X,Y,W,H in percent of the picture (25,0,50,100 is the "
+             "middle half). Always re-encodes, so not with --lossless.",
+    ),
+    crop_at: Optional[str] = typer.Option(
+        None,
+        "--crop-at",
+        help="Where a --crop ratio sits, as X,Y in percent of the room it leaves: 0,50 is "
+             "the left edge, 100,50 the right. Default: 50,50, the middle.",
+    ),
     default_sub_track: Optional[int] = typer.Option(None, "--default-sub-track", help="Subtitle track (s:N) to mark as the default in a video clip. Server mode."),
     template: Optional[str] = typer.Option(None, "--template", help="Output name template, e.g. '{show}/S{season}E{episode}_{title}_{timestamp}' (tokens in docs/CLI.md). Default: the clip_template setting."),
     before: float = typer.Option(2.0, "--before", "-b", help="Seconds of padding before the line."),
@@ -1152,6 +1166,22 @@ def clip(
         typer.secho("--burn-subs re-encodes the video; it can't be combined with --lossless.",
                     fg="red", err=True)
         raise typer.Exit(code=2)
+    try:
+        crop_box = parse_crop(crop, crop_at)
+    except ValueError as exc:
+        typer.secho(str(exc), fg="red", err=True)
+        raise typer.Exit(code=2)
+    if crop_box and kind == "audio":
+        typer.secho("--crop only applies to --type video or gif.", fg="red", err=True)
+        raise typer.Exit(code=2)
+    if crop_box and kind == "video" and lossless:
+        typer.secho("--crop re-encodes the video; it can't be combined with --lossless.",
+                    fg="red", err=True)
+        raise typer.Exit(code=2)
+    if crop_box and (video.suffix.lower() in (*AUDIO_EXTS, ".epub") or not (
+            c.remote or not video.is_file() or has_picture(video))):
+        typer.secho(f"{video.name} has no video, so there is nothing to crop.", fg="red", err=True)
+        raise typer.Exit(code=2)
     template = (template or "").strip() or c.settings.get("clip_template") or None
     if template and not c.remote:
         template = resolve_template(template)  # an earlier default reads as today's
@@ -1168,7 +1198,7 @@ def clip(
             "audio_format": audio_format, "before": before, "after": after,
             "audio_tracks": audio_track, "backend": backend, "chapters": chapters,
             "remux_first": remux_first, "embed_subs": embed_subs,
-            "burn_subs": burn_subs,
+            "burn_subs": burn_subs, "crop": crop, "crop_at": crop_at,
             "split_channels": split_channels, "split_format": split_format,
             "split_groups": split_groups, "channel_subset": channel_subset,
             "include_lfe": include_lfe, "template": template, "default_sub_track": default_sub_track,
@@ -1365,6 +1395,8 @@ def clip(
         mode = "lossless copy (ffmpeg)" if is_copy else "re-encode"
         if burn_subs:
             mode += ", subtitles burned in"
+        if crop_box:
+            mode += f", cropped to {crop}"
 
     if chosen:
         typer.echo(f"Will clip {len(chosen)} match(es) ({kind}, {mode}):")
@@ -1453,7 +1485,7 @@ def clip(
             audio_codec=(audio_format if fullmix else None),
             video_encoder="h264_vaapi" if hw_reencode else "libx264",
             vaapi_device=vaapi_device if hw_reencode else None,
-            burn_cues=cues if burn_subs else None,
+            burn_cues=cues if burn_subs else None, crop=crop_box,
         )]
 
     single = len(ranges) == 1
@@ -1648,7 +1680,7 @@ def _client_clip_batch(c: Context, v: dict) -> Any:
     shared = {p.name: v.get(p.name) for p in reg._CLIP_OPTIONS}
     # The web app's batch bars default to a lossless copy (Exact unchecked).
     if shared.get("lossless") is None:
-        shared["lossless"] = not shared.get("burn_subs")  # burning always re-encodes
+        shared["lossless"] = not (shared.get("burn_subs") or shared.get("crop"))  # these re-encode
     shared["template"] = shared.get("template") or c.settings.get("clip_template")
     cmd = reg.BY_ID["clip.create"]
     jobs = []
@@ -2196,6 +2228,10 @@ def _local_still(c: Context, v: dict) -> Any:
     at, fmt = v["at"], v.get("format") or "png"
     if video.suffix.lower() in (*AUDIO_EXTS, ".epub") or not has_picture(video):
         raise CliError(no_picture(video.name), code="usage", exit_code=EXIT_USAGE)
+    try:
+        crop = parse_crop(v.get("crop"), v.get("crop_at"))
+    except ValueError as exc:
+        raise CliError(str(exc), code="usage", exit_code=EXIT_USAGE) from None
     cues = None
     if v.get("burn_subs"):
         subs = Path(v["subs"]).expanduser() if v.get("subs") else None
@@ -2210,7 +2246,8 @@ def _local_still(c: Context, v: dict) -> Any:
             rel = render_clip_template(resolve_template(v["template"]), ctx) or _timestamp_slug(at)
         out = free_path(base / f"{rel}.{STILL_EXT[fmt]}")
     try:
-        return {"files": [str(save_still(video, at, out, fmt=fmt, burn_cues=cues))]}
+        return {"files": [str(save_still(video, at, out, fmt=fmt, burn_cues=cues,
+                                     crop=crop))]}
     except RuntimeError as exc:
         raise CliError(str(exc), code="failed") from None
 

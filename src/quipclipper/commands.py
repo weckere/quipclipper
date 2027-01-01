@@ -115,6 +115,12 @@ _CLIP_OPTIONS = (
     Param("burn_subs", "bool", "Burn the subtitles into the picture of a video clip, so they "
           "show everywhere: the lines search reads (--track picks others). Always re-encodes.",
           where=BODY, default=False),
+    Param("crop", "str", "Crop the picture of a video clip or GIF: a ratio (9:16, 1:1, 4:5, "
+          "16:9 or any W:H), or a rectangle X,Y,W,H in percent of the picture. Always "
+          "re-encodes; a source with no video is refused.", where=BODY),
+    Param("crop_at", "str", "Where a --crop ratio sits, as X,Y in percent of the room it "
+          "leaves: 0,50 is the left edge, 100,50 the right. Default: 50,50, the middle.",
+          where=BODY),
     Param("split_channels", "bool", "Split a surround track into per-group files.",
           where=BODY, default=False),
     Param("split_format", "str", "Format for --split-channels.", where=BODY, default="wav",
@@ -581,6 +587,10 @@ COMMANDS: tuple[Command, ...] = (
                           where=BODY, default=False),
                     Param("track", "int", "Subtitle track (s:N) for --burn-subs.", where=BODY),
                     Param("cue_text", "str", "Dialogue for the {cue} name token.", where=BODY),
+                    Param("crop", "str", "Crop the picture, as clip.create does: a ratio "
+                          "(9:16, 1:1, 4:5, 16:9 or any W:H), or a rectangle X,Y,W,H in "
+                          "percent of it.", where=BODY),
+                    next(p for p in _CLIP_OPTIONS if p.name == "crop_at"),
                     next(p for p in _CLIP_OPTIONS if p.name == "template"),
                     *_JOB_FOLLOW,
                     Param("subs", "str", "Subtitle file for --burn-subs (else "
@@ -588,7 +598,7 @@ COMMANDS: tuple[Command, ...] = (
                     Param("out", "str", "Output path. Default: named like a clip, next to "
                           "the video.", where=CLIENT, flags=("-o",), local_only=True)),
             mode="both", response="job",
-            ui="Save frame (Selection panel), with Burn in subtitles and Frame format"),
+            ui="Save frame (Selection panel), with Burn in subtitles, Crop and Frame format"),
 
     # --- jellyfin --------------------------------------------------------------------------
     Command("jellyfin.sessions", "What each Jellyfin client is playing: device, title, "

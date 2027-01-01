@@ -24,6 +24,12 @@ Every commit on `dev` that changes behaviour adds a line under **Unreleased**;
   with **Burn in subtitles** on, the line on screen is drawn into it. `clip.still FILE --at
   SECONDS` does it from the CLI (on a server or a local file), `POST /api/clip/still` from
   the API. The clips library lists pictures as their own kind, `image`.
+- **Crop a clip to a shape.** **Crop** in the workspace's clip options keeps just part of the
+  picture: 9:16, 1:1, 4:5, 16:9, or a custom box. Drag the box over the player to place it.
+  It applies to the clip and to **Save frame**, and burned-in subtitles are laid out inside
+  it. On the CLI `--crop 9:16 --crop-at X,Y` on the clip commands (GIFs too) and `clip.still`;
+  in the API `crop` and `crop_at`. Off by default, since it re-encodes; a source with no
+  video is refused.
 
 ### Machine transcription (M21)
 

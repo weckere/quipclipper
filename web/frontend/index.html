@@ -503,7 +503,15 @@
         <div class="ws-grid">
           <!-- Player, dialogue map and transport. -->
           <div class="ws-player">
-            <video id="player" aria-label="Video player" controls playsinline webkit-playsinline preload="metadata" crossorigin="anonymous"></video>
+            <div class="player-box">
+              <video id="player" aria-label="Video player" controls playsinline webkit-playsinline preload="metadata" crossorigin="anonymous"></video>
+              <!-- The crop over the picture (M20): the layer is the picture, the box what the clip keeps. -->
+              <div id="crop-layer" class="crop-layer" hidden>
+                <div id="crop-box" class="crop-box" role="group" tabindex="0" aria-label="Crop box" title="What the clip keeps: drag it, or ← → ↑ ↓ 1% (Shift 10%); a tap plays or pauses. Custom: drag a corner, or Alt+arrows, to resize">
+                  <span class="crop-grip" data-grip="nw" aria-hidden="true"></span><span class="crop-grip" data-grip="ne" aria-hidden="true"></span><span class="crop-grip" data-grip="sw" aria-hidden="true"></span><span class="crop-grip" data-grip="se" aria-hidden="true"></span>
+                </div>
+              </div>
+            </div>
             <!-- Official YouTube embed (IFrame API) — used instead of #player when a
                  YouTube item's Player setting is "Official YouTube". -->
             <div id="yt-embed" class="yt-embed" hidden></div>
@@ -623,8 +631,29 @@
               <label class="segmented video-only-opt" title="Cut video with its audio, or the audio only"><input id="clip-audio-only" type="checkbox" aria-label="Audio only" /><span class="seg seg-off">Video</span><span class="seg seg-on">Audio only</span></label>
               <label class="checkbox-label video-only-opt" title="Re-encode video to H.264 so the clip is frame-exact. Uncheck for a lossless (stream-copy) video clip — but that can only start on a keyframe, so on long-GOP sources it begins several seconds before the line. Audio is always cut frame-exact."><input id="clip-exact" class="switch" type="checkbox" checked /> Exact (re-encode)</label>
               <label class="checkbox-label video-only-opt" title="Draw the subtitle lines into the picture, so they show in any player and anywhere you post the clip. Always re-encodes the video (Exact)."><input id="clip-burn" class="switch" type="checkbox" /> Burn in subtitles</label>
+              <span class="crop-opt video-only-opt">
+                <label title="Keep only part of the picture, in this shape: drag the box over the player to place it. For the clip and for Save frame. Always re-encodes the video (Exact).">Crop
+                  <select id="clip-crop">
+                    <option value="" selected>Off</option>
+                    <option value="9:16">9:16</option>
+                    <option value="1:1">1:1</option>
+                    <option value="4:5">4:5</option>
+                    <option value="16:9">16:9</option>
+                    <option value="custom">Custom</option>
+                  </select>
+                </label>
+                <span id="crop-fields" class="crop-fields" hidden>
+                  <label>X <input id="crop-x" type="number" min="0" max="100" step="0.1" title="How far across the box sits, in percent: of the room it leaves (0 is the left edge, 100 the right), or for Custom of the picture" /></label>
+                  <label>Y <input id="crop-y" type="number" min="0" max="100" step="0.1" title="How far down the box sits, in percent: of the room it leaves (0 is the top, 100 the bottom), or for Custom of the picture" /></label>
+                  <span id="crop-size" class="crop-fields" hidden>
+                    <label>W <input id="crop-w" type="number" min="10" max="100" step="0.1" title="The box's width, in percent of the picture" /></label>
+                    <label>H <input id="crop-h" type="number" min="10" max="100" step="0.1" title="The box's height, in percent of the picture" /></label>
+                  </span>%
+                </span>
+                <span id="crop-note" class="muted" hidden>The box doesn't show over the YouTube player: set X and Y, or change Player to Server stream.</span>
+              </span>
               <span class="still-opt video-only-opt">
-                <button type="button" id="still-btn" data-action="clip.still" class="btn" title="Save the frame at the playhead as a picture in the clips library, named like a clip. With Burn in subtitles on, the line on screen is drawn into it.">Save frame</button>
+                <button type="button" id="still-btn" data-action="clip.still" class="btn" title="Save the frame at the playhead as a picture in the clips library, named like a clip. With Burn in subtitles on, the line on screen is drawn into it; with a Crop, only that part is saved.">Save frame</button>
                 <select id="still-format" aria-label="Frame format" title="PNG keeps every pixel; JPEG makes a smaller file">
                   <option value="png" selected>PNG</option>
                   <option value="jpeg">JPEG</option>

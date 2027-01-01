@@ -72,6 +72,7 @@ from quipclipper.mkv import (
     is_matroska,
     mkvmerge_available,
 )
+from quipclipper.crop import Crop, parse_crop
 from quipclipper.search import Prefilter
 from quipclipper.still import STILL_EXT, free_path, has_picture, no_picture, save_still
 from quipclipper.search import search as engine_search
@@ -445,6 +446,10 @@ class ClipRequest(BaseModel):
     # Burn the subtitle lines (those of `track`, as search reads them) into the picture of
     # a video clip. Always a re-encode: `lossless` left out counts as false.
     burn_subs: bool = False
+    # Crop the picture of a video clip or GIF (quipclipper.crop): a ratio "W:H" placed by
+    # crop_at ("X,Y"), or a rectangle "X,Y,W,H", in percent. Always a re-encode, as above.
+    crop: str | None = Field(None, max_length=64)
+    crop_at: str | None = Field(None, max_length=64)
     # Channel split
     split_channels: bool = False
     split_format: str = Field("wav", pattern="^(wav|flac|original)$")
@@ -474,7 +479,26 @@ class StillRequest(BaseModel):
     burn_subs: bool = False
     track: int | None = Field(None, ge=0)
     cue_text: str | None = None  # for the {cue} naming token
+    crop: str | None = Field(None, max_length=64)  # crop and crop_at: as ClipRequest's
+    crop_at: str | None = Field(None, max_length=64)
     template: str | None = None  # as ClipRequest's
+
+
+def _parse_crop(req: ClipRequest | StillRequest) -> Crop | None:
+    try:
+        return parse_crop(req.crop, req.crop_at)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from None
+
+
+def _crop_meta(req: ClipRequest | StillRequest) -> dict:
+    """The sidecar's crop fields, as they were asked for."""
+    return {k: v.strip() for k in ("crop", "crop_at") if (v := getattr(req, k) or "").strip()}
+
+
+def _nothing_to_crop(name: str) -> HTTPException:
+    return HTTPException(status_code=400,
+                         detail=f"{name} has no video, so there is nothing to crop.")
 
 
 # A whisper model's name as a request gives it; only names the server was configured
@@ -4412,6 +4436,16 @@ def create_app(settings: Settings | None = None,
         chan_subset = req.channel_subset if req.channel_subset not in (None, "", "whole") else None
         if chan_subset:
             req = req.model_copy(update={"split_channels": True})
+        crop = _parse_crop(req)
+        if crop is not None:
+            if req.kind == "audio":
+                raise HTTPException(status_code=400,
+                                    detail="crop only applies to video clips and GIFs.")
+            if req.kind == "video":
+                if req.lossless and "lossless" in req.model_fields_set:
+                    raise HTTPException(status_code=400, detail=(
+                        "crop re-encodes the video: send lossless false, or leave it out."))
+                req = req.model_copy(update={"lossless": False})
         # An EPUB segment clips from the extracted chapter audio (always audio);
         # `name_source` drives the naming template (book/chapter, not the cache
         # file), while `video` is the actual media handed to ffmpeg.
@@ -4463,6 +4497,8 @@ def create_app(settings: Settings | None = None,
                     # gif drops audio entirely; only a video cut needs the DASH pair.
                     yt_aux = audio_url if req.kind == "video" else None
         elif seg is not None:
+            if crop is not None:
+                raise _nothing_to_crop("An audiobook chapter")
             ep = _resolve(epub_ref)
             try:
                 # ffmpeg/mkvmerge need a seekable file; extract a temp now and
@@ -4486,6 +4522,9 @@ def create_app(settings: Settings | None = None,
             if not yt_streaming:
                 if not video.is_file():
                     raise HTTPException(status_code=404, detail=f"Not found: {req.path}")
+                if crop is not None and (video.suffix.lower() in (*AUDIO_EXTS, ".epub")
+                                         or not has_picture(video)):
+                    raise _nothing_to_crop((name_source or video).name)
 
                 # An audio-only source (podcast/audiobook) can't produce a video clip;
                 # coerce a stray video request to audio so batch export and the CLI don't
@@ -4724,7 +4763,7 @@ def create_app(settings: Settings | None = None,
                          "end": round(line_end - rng.start, 3)},
                 "cue": cue_text or None,
                 "lossless": req.lossless, "audio_format": req.audio_format,
-                **({"burned_subs": True} if req.burn_subs else {}),
+                **({"burned_subs": True} if req.burn_subs else {}), **_crop_meta(req),
                 "jellyfin": clipmeta.jellyfin_fields(jf_entry),
                 **(meta_extra or {}),
             }
@@ -4808,7 +4847,7 @@ def create_app(settings: Settings | None = None,
                         audio_codec=_audio_codec, default_sub_track=_default_sub_track,
                         video_encoder="h264_vaapi" if _hw_encode else "libx264",
                         vaapi_device=_VAAPI_DEVICE if _hw_encode else None,
-                        aux_audio=aux, burn_cues=burn_cues,
+                        aux_audio=aux, burn_cues=burn_cues, crop=crop,
                     )]
                 finally:
                     if _epub_temp is not None:
@@ -4836,6 +4875,7 @@ def create_app(settings: Settings | None = None,
         Named by the clip template and given a metadata sidecar like a clip. A source with
         no video is refused here (400); the job fails when ``burn_subs`` finds no line on
         screen at that time, or the video ends before it."""
+        crop = _parse_crop(req)
         yt_vid = youtube_items.parse_ref(req.path)
         yt_meta: dict | None = None
         yt_page: str | None = None  # set when the frame comes from a stream URL
@@ -4869,7 +4909,7 @@ def create_app(settings: Settings | None = None,
             "source": {"path": req.path, "name": clean_title(name_source),
                        "url": (yt_meta or {}).get("webpage_url")},
             "at": round(req.at, 3), "cue": req.cue_text or None,
-            **({"burned_subs": True} if req.burn_subs else {}),
+            **({"burned_subs": True} if req.burn_subs else {}), **_crop_meta(req),
             "jellyfin": clipmeta.jellyfin_fields(jf_entry),
         }
 
@@ -4888,7 +4928,8 @@ def create_app(settings: Settings | None = None,
                 with _still_naming:
                     out = free_path(target, clipmeta.in_progress)
                     held.enter_context(clipmeta.writing(out))
-                written = [save_still(src, req.at, out, fmt=req.format, burn_cues=cues)]
+                written = [save_still(src, req.at, out, fmt=req.format, burn_cues=cues,
+                                      crop=crop)]
                 _write_sidecars(written, meta)
                 clipmeta.publish(written)
             return written

@@ -2235,6 +2235,7 @@ $("pb-loop").addEventListener("change", (e) => {
 $("player").addEventListener("loadedmetadata", () => {
   const p = $("player");
   if (p.videoWidth && p.videoHeight) p.style.aspectRatio = `${p.videoWidth} / ${p.videoHeight}`;
+  cropDraw();
 });
 
 /** Absolute playback position in the source file. */
@@ -2370,6 +2371,7 @@ async function openItem(path, name, opts) {
   clipFirst = -1;
   clipLast = -1;
   restoreLinePads();  // the last item's free range took its pads with it
+  cropReset();
   // Tear down a previous item's YouTube embed and restore the <video> element
   // (the embed branch below re-hides it when this item uses the official player).
   destroyYtEmbed();
@@ -5287,8 +5289,8 @@ $("wf-zoom-sel").onclick = () => (wfSel() ? wfFollowSelection() : wfSetView(0, w
 $("wf-zoom-all").onclick = () => wfSetView(0, wf.dur);
 $("wf-go-head").onclick = wfGoToHead;
 ["wf-snap-zero", "wf-snap-silence", "wf-snap-cue"].forEach((id) => $(id).addEventListener("change", wfDraw));
-wireBurn("clip-burn", "clip-exact");
-["clip-exact", "clip-burn", "clip-format", "clip-audio-only"].forEach((id) => $(id).addEventListener("change", wfCutNote));
+wireExactLock("clip-exact", "clip-burn", "clip-crop");
+["clip-exact", "clip-burn", "clip-crop", "clip-format", "clip-audio-only"].forEach((id) => $(id).addEventListener("change", wfCutNote));
 $("ss-audio").addEventListener("change", () => { wf.base = null; wfLoad(); });
 // The waveform (and its snaps) follow the Channels picker: draw just that channel or group.
 $("ss-chan").addEventListener("change", () => { wf.base = null; wfLoad(); });
@@ -5647,16 +5649,166 @@ function setClipIndicator(state, opts = {}) {
   }
 }
 
-/** Burned-in subtitles need a re-encode: while the switch is on, Exact is on and locked. */
-function wireBurn(burnId, exactId) {
-  const burn = $(burnId), exact = $(exactId);
-  let before = exact.checked;
-  burn.addEventListener("change", () => {
-    if (burn.checked) { before = exact.checked; exact.checked = true; }
-    else exact.checked = before;
-    exact.disabled = burn.checked;
-  });
+/** Burned-in subtitles and a crop need a re-encode: while one of these controls is on (a
+ *  ticked switch, a list with something picked), Exact is on and locked. */
+function wireExactLock(exactId, ...lockIds) {
+  const exact = $(exactId);
+  let before = exact.checked, locked = false;
+  const sync = () => {
+    const on = lockIds.map($).some((c) => (c.type === "checkbox" ? c.checked : c.value !== ""));
+    if (on !== locked) {
+      if (on) before = exact.checked;
+      exact.checked = on || before;
+    }
+    exact.disabled = locked = on;
+  };
+  lockIds.forEach((id) => $(id).addEventListener("change", sync));
 }
+
+// --- the crop (M20) -------------------------------------------------------------------------
+// #clip-crop picks the shape. A ratio is the largest box of that shape, placed by `at`; Custom
+// is `rect`. All in percent, as the API and --crop take them (src/quipclipper/crop.py).
+
+const CROP_MIN = 10;  // a custom box's least width and height, in percent
+const crop = { at: [50, 50], rect: [10, 10, 80, 80] };
+
+const cropRound = (v) => Math.round(v * 10) / 10;
+const cropClamp = (v, lo, hi) => Math.min(Math.max(v, lo), hi);
+
+/** [x, y, width, height] of the crop in percent of a picture `W` by `H`. */
+function cropBox(mode, { at, rect }, W, H) {
+  if (mode === "custom") return [...rect];
+  const [rw, rh] = mode.split(":").map(Number);
+  const w = Math.min(W, (H * rw) / rh), h = (w * rh) / rw;
+  return [((W - w) * at[0]) / W, ((H - h) * at[1]) / H, (100 * w) / W, (100 * h) / H];
+}
+
+/** The crop moved by `dx`, `dy` percent of the picture, kept inside it. */
+function cropMoved(mode, from, W, H, dx, dy) {
+  const [x, y, w, h] = cropBox(mode, from, W, H);
+  if (mode === "custom") {
+    return { ...from, rect: [cropRound(cropClamp(x + dx, 0, 100 - w)), cropRound(cropClamp(y + dy, 0, 100 - h)), w, h] };
+  }
+  const place = (v, room, d) => (room < 0.01 ? v : cropRound(cropClamp(v + (d * 100) / room, 0, 100)));
+  return { ...from, at: [place(from.at[0], 100 - w, dx), place(from.at[1], 100 - h, dy)] };
+}
+
+/** A custom crop with the corner `grip` (nw, ne, sw, se) moved by `dx`, `dy` percent. */
+function cropResized(from, grip, dx, dy) {
+  let [x, y, w, h] = from.rect;
+  let right = x + w, bottom = y + h;
+  if (grip[1] === "w") x = cropRound(cropClamp(x + dx, 0, right - CROP_MIN));
+  else right = cropRound(cropClamp(right + dx, x + CROP_MIN, 100));
+  if (grip[0] === "n") y = cropRound(cropClamp(y + dy, 0, bottom - CROP_MIN));
+  else bottom = cropRound(cropClamp(bottom + dy, y + CROP_MIN, 100));
+  return { ...from, rect: [x, y, cropRound(right - x), cropRound(bottom - y)] };
+}
+
+/** The crop fields of a clip's or a frame's request; none while Crop is off. */
+function cropBody() {
+  const mode = $("clip-crop").value;
+  if (!mode) return {};
+  if (mode === "custom") return { crop: crop.rect.join(",") };
+  return { crop: mode, crop_at: crop.at.join(",") };
+}
+
+function cropSet(next) {
+  Object.assign(crop, next);
+  cropDraw();
+}
+
+/** A new item starts with the box in the middle; the chosen shape stays. */
+function cropReset() {
+  cropSet({ at: [50, 50], rect: [10, 10, 80, 80] });
+}
+
+/** Show the crop: its numbers in the options, and the box over the picture in the player. */
+function cropDraw() {
+  const mode = $("clip-crop").value, custom = mode === "custom", p = $("player");
+  $("crop-fields").hidden = !mode;
+  $("crop-size").hidden = !custom;
+  $("crop-note").hidden = !mode || !ytEmbed;
+  const shown = custom ? crop.rect : crop.at;
+  ["crop-x", "crop-y", "crop-w", "crop-h"].forEach((id, i) => { if (i in shown) $(id).value = shown[i]; });
+  const W = p.videoWidth, H = p.videoHeight, layer = $("crop-layer"), box = $("crop-box");
+  layer.hidden = !mode || !!ytEmbed || p.hidden || !W || !H || !p.clientWidth;
+  if (layer.hidden) return;
+  // The picture is fitted into the player (object-fit: contain): the layer covers just it.
+  const k = Math.min(p.clientWidth / W, p.clientHeight / H);
+  Object.assign(layer.style, {
+    left: `${p.offsetLeft + (p.clientWidth - W * k) / 2}px`, top: `${p.offsetTop + (p.clientHeight - H * k) / 2}px`,
+    width: `${W * k}px`, height: `${H * k}px`,
+  });
+  const [x, y, w, h] = cropBox(mode, crop, W, H);
+  Object.assign(box.style, { left: `${x}%`, top: `${y}%`, width: `${w}%`, height: `${h}%` });
+  box.classList.toggle("custom", custom);
+  // A box that fills the picture has nowhere to go and lets the player's own controls
+  // through; one that only slides sideways (or up and down) leaves the other way to scrolling.
+  const acrossOnly = h > 99.9, downOnly = w > 99.9;
+  box.classList.toggle("fixed", !custom && acrossOnly && downOnly);
+  box.style.touchAction = custom ? "none" : acrossOnly ? "pan-y" : downOnly ? "pan-x" : "none";
+}
+
+$("clip-crop").addEventListener("change", cropDraw);
+$("player").addEventListener("resize", cropDraw);  // the picture's own size changed
+new ResizeObserver(cropDraw).observe($("player"));
+
+["crop-x", "crop-y", "crop-w", "crop-h"].forEach((id, i) => $(id).addEventListener("change", () => {
+  const v = cropRound(cropClamp(Number($(id).value) || 0, 0, 100));
+  if ($("clip-crop").value !== "custom") {
+    cropSet({ at: crop.at.map((old, k) => (k === i ? v : old)) });
+    return;
+  }
+  const rect = [...crop.rect], size = i % 2 + 2, start = i % 2;
+  rect[i] = i < 2 ? Math.min(v, 100 - CROP_MIN) : Math.max(v, CROP_MIN);
+  // The number typed wins: the other one of its pair gives way.
+  if (rect[start] + rect[size] > 100) {
+    if (i < 2) rect[size] = cropRound(100 - rect[start]);
+    else rect[start] = cropRound(100 - rect[size]);
+  }
+  cropSet({ rect });
+}));
+
+$("crop-box").addEventListener("pointerdown", (e) => {
+  if (e.button !== 0 || !e.isPrimary) return;
+  const box = $("crop-box"), mode = $("clip-crop").value, p = $("player");
+  const grip = mode === "custom" ? e.target.dataset.grip : undefined;
+  const layer = $("crop-layer").getBoundingClientRect();
+  const from = { at: [...crop.at], rect: [...crop.rect] };
+  let moved = false;
+  e.preventDefault();
+  box.focus({ preventScroll: true });
+  box.setPointerCapture(e.pointerId);
+  const move = (ev) => {
+    const px = ev.clientX - e.clientX, py = ev.clientY - e.clientY;
+    if (!moved && Math.hypot(px, py) < 4) return;
+    moved = true;
+    const dx = (px / layer.width) * 100, dy = (py / layer.height) * 100;
+    cropSet(grip ? cropResized(from, grip, dx, dy) : cropMoved(mode, from, p.videoWidth, p.videoHeight, dx, dy));
+  };
+  const done = (ev) => {
+    box.removeEventListener("pointermove", move);
+    box.removeEventListener("pointerup", done);
+    box.removeEventListener("pointercancel", done);
+    if (ev.type === "pointerup" && !moved && pb) pb.toggle();  // the box covers the player: a tap plays
+  };
+  box.addEventListener("pointermove", move);
+  box.addEventListener("pointerup", done);
+  box.addEventListener("pointercancel", done);
+});
+
+$("crop-box").addEventListener("keydown", (e) => {
+  const way = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1] }[e.key];
+  const mode = $("clip-crop").value, p = $("player");
+  if (!way || e.ctrlKey || e.metaKey || (e.altKey && mode !== "custom")) return;
+  e.preventDefault();
+  e.stopPropagation();
+  const [dx, dy] = way.map((d) => d * (e.shiftKey ? 10 : 1));
+  cropSet(e.altKey ? cropResized(crop, "se", dx, dy)
+    : cropMoved(mode, crop, p.videoWidth, p.videoHeight, dx, dy));
+  const [x, y, w, h] = cropBox(mode, crop, p.videoWidth, p.videoHeight).map(Math.round);
+  announce(`Crop: ${x}% across, ${y}% down, ${w}% by ${h}%`);
+});
 
 async function makeClip() {
   if (!currentItem) return;
@@ -5686,6 +5838,7 @@ async function makeClip() {
     backend: "auto",
     embed_subs: kind === "video",  // implicit (B17): always embed for video
     burn_subs: kind === "video" && $("clip-burn").checked,
+    ...(kind === "video" ? cropBody() : {}),
     split_channels: splitCh,
     split_format: fmt === "lossless" ? "wav" : fmt,
     channel_subset: splitCh ? chan : undefined,
@@ -5725,7 +5878,8 @@ async function makeClip() {
   }
 }
 
-/** Save the frame at the playhead as a picture; Burn in subtitles draws its line into it. */
+/** Save the frame at the playhead as a picture; Burn in subtitles draws its line into it, and
+ *  Crop keeps just that part. */
 async function saveStill() {
   if (!currentItem) return;
   const at = Math.max(0, Math.round(playerTime() * 1000) / 1000);
@@ -5737,6 +5891,7 @@ async function saveStill() {
       path: currentItem.path, at,
       format: $("still-format").value,
       burn_subs: $("clip-burn").checked,
+      ...cropBody(),
       track: selectedSubTrack(),
       cue_text: cue ? cue.text : undefined,
       template: clipTemplate(),
@@ -6265,7 +6420,7 @@ function wireBatchBar(prefix) {
   };
   $(`${prefix}-batch-audio`).onchange = applyGuard;
   $(`${prefix}-batch-split`).onchange = applyGuard;
-  if ($(`${prefix}-batch-burn`)) wireBurn(`${prefix}-batch-burn`, `${prefix}-batch-exact`);
+  if ($(`${prefix}-batch-burn`)) wireExactLock(`${prefix}-batch-exact`, `${prefix}-batch-burn`);
   applyGuard();  // set initial disabled state
 
   // Options live behind a toggle; their current values show as chips so the bar stays short.

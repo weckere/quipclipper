@@ -44,7 +44,7 @@ def test_a_frame_lands_in_the_clips_library_with_its_metadata(tmp_path):
     assert job["status"] == "done", job
     (out,) = clips.rglob("*.png")
     assert out.relative_to(clips).as_posix().startswith("Show S01E02/00-01-42_Make_it_so_")
-    assert calls[0].args[:2] == (src, 101.5) and calls[0].kwargs == {"fmt": "png", "burn_cues": None}
+    assert calls[0].args[:2] == (src, 101.5) and calls[0].kwargs == {"fmt": "png", "burn_cues": None, "crop": None}
     meta = clipmeta.read(out)
     assert (meta["kind"], meta["origin"], meta["at"], meta["cue"]) == (
         "image", "still", 101.5, "Make it so.")

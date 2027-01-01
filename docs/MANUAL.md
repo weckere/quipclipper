@@ -385,6 +385,7 @@ Opening a file opens its workspace.
   the clip), **Video | Audio only**, **Exact (re-encode)** for a frame-exact video clip
   (off: a lossless copy that starts on a keyframe), **Burn in subtitles** to draw the lines
   into the picture (it keeps Exact on; see [Burned-in subtitles](#burned-in-subtitles)),
+  **Crop** to keep only part of the picture (it keeps Exact on too; see [Cropping](#cropping)),
   **Save frame** for a picture of the frame at the playhead (see [Still frames](#still-frames)),
   **Format** for audio (Passthrough,
   FLAC, WAV), and **Name**, the clip's path template (**Tokens** lists what it can use).
@@ -782,6 +783,13 @@ quipclipper clip QUERY --video FILE [OPTIONS]
 | `--embed-subs / --no-embed-subs` | embed | Mux the search subtitle into video clips; embedded video subtitle tracks are always kept. |
 | `--burn-subs / --no-burn-subs` | off | Burn the subtitles into the picture of a video clip (see [Burned-in subtitles](#burned-in-subtitles)). Re-encodes, so not with `--lossless`. |
 
+**Picture** (see [Cropping](#cropping))
+
+| Option | Default | Description |
+|---|---|---|
+| `--crop` | — | Crop a video clip or GIF: a ratio (`9:16`, `1:1`, `4:5`, `16:9` or any `W:H`), or a rectangle `X,Y,W,H` in percent of the picture. Re-encodes, so not with `--lossless`. |
+| `--crop-at` | `50,50` | Where a `--crop` ratio sits: `X,Y` in percent of the room it leaves (`0,50` left edge, `100,50` right edge). |
+
 **Choosing matches** (see [Searching and the picker](#searching-and-the-picker))
 
 | Option | Default | Description |
@@ -996,6 +1004,34 @@ quipclipper clip "make it so" -v episode.mkv --burn-subs
 - It needs an ffmpeg built with libass (Debian's and the Nix packages' are) and a font for
   the subtitles' script; a character no installed font has comes out as an empty box.
 
+### Cropping
+
+**`--crop`** (in the web app: **Crop**, in the Selection panel's options) keeps only part of
+the picture, for a phone screen or a square post, say:
+
+```bash
+quipclipper clip "make it so" -v episode.mkv --crop 9:16
+quipclipper clip "make it so" -v episode.mkv --crop 9:16 --crop-at 20,50 --burn-subs
+quipclipper clip "make it so" -v episode.mkv --crop 25,0,50,100
+```
+
+- A **ratio** is the largest box of that shape that fits. `--crop-at X,Y` says where it sits,
+  in percent of the room it leaves: `0,50` is the left edge, `50,50` (the default) the middle,
+  `100,50` the right edge. A **rectangle** `X,Y,W,H` is its left and top edge, width and
+  height, in percent of the picture.
+- In the web app, pick a shape and drag the box over the player (a tap on it still plays and
+  pauses; arrow keys move it by 1%, with Shift by 10%). **Custom** has corners to drag
+  (Alt+arrows on the keyboard). **X**, **Y**, **W** and **H** take the same numbers as the CLI,
+  and are the way to place it over the official YouTube player, where the box can't show. On a
+  phone, close **Options** to have the player free. Another file starts with the box in the
+  middle again.
+- It applies to video clips, GIFs and [still frames](#still-frames).
+  [Burned-in subtitles](#burned-in-subtitles) are sized and wrapped to fit inside the crop.
+- It is always a re-encode, so it can't be combined with `--lossless`. Width and height are
+  rounded to even numbers, and a DVD's narrow pixels are made square, so the crop has the
+  shape you asked for everywhere.
+- A file with no video is refused, rather than cut as audio.
+
 ### Still frames
 
 **Save frame** in the Selection panel's options saves the frame at the playhead as a picture
@@ -1017,6 +1053,8 @@ quipclipper clip.still episode.mkv --at 62.5 --format jpeg --burn-subs
 - The line drawn is the one search reads at that time (`--track` or `--subs` picks others),
   in the style of [burned-in subtitles](#burned-in-subtitles). With no line on screen then,
   nothing is saved and it says so.
+- `--crop` and `--crop-at` (the web app: **Crop**) keep part of it, as in a clip: see
+  [Cropping](#cropping).
 - An audio file has no frame to save, even with cover art.
 - HDR video isn't tone-mapped, so its frames look pale, as a re-encoded clip of it does.
 

@@ -19,8 +19,10 @@ from quipclipper.clip import (
     _is_url,
     _probe_streams,
     _shown_frame,
+    plan_crop,
     render_clip_ass,
 )
+from quipclipper.crop import Crop
 from quipclipper.models import Cue, format_timestamp
 
 # What --format / `format` takes -> the file's extension.
@@ -78,12 +80,13 @@ def _seek(at: float, frame_rate: str | None) -> float:
     return max(0.0, at - max(0.0, length - _ROUNDING))
 
 
-def _filters(info: dict, fmt: str, draw: str | None) -> str:
-    """Square pixels and RGB (where the line is drawn), then JPEG's own colours."""
+def _filters(info: dict, fmt: str, draw: str | None,
+             crop: list[str] | None = None) -> str:
+    """The crop, square pixels and RGB (where the line is drawn), then JPEG's own colours."""
     scale = "scale=w=round(iw*sar):h=ih:flags=lanczos"
     if info.get("color_space", "unknown") == "unknown" and (info.get("height") or 0) >= 720:
         scale += ":in_color_matrix=bt709"  # what players assume for an untagged HD video
-    chain = [scale, "setsar=1", "format=rgb24"]
+    chain = [*(crop or []), scale, "setsar=1", "format=rgb24"]
     if draw:
         chain.append(draw)
     if fmt == "jpeg":
@@ -92,12 +95,13 @@ def _filters(info: dict, fmt: str, draw: str | None) -> str:
 
 
 def save_still(source: str | Path, at: float, out: str | Path, *, fmt: str = "png",
-               burn_cues: list[Cue] | None = None) -> Path:
+               burn_cues: list[Cue] | None = None, crop: Crop | None = None) -> Path:
     """Write the frame of ``source`` shown at ``at`` seconds to ``out`` as ``fmt`` (png or
     jpeg), replacing a file of that name.
 
     ``burn_cues`` are the source's lines: the one on screen at ``at`` is drawn into the
-    picture, and with none there this fails rather than give a bare picture. ``source``
+    picture, and with none there this fails rather than give a bare picture. ``crop`` keeps
+    that part of the picture, as in a clip, with the line laid out inside it. ``source``
     may be an http(s) stream URL, as in :func:`quipclipper.clip.cut_clip`."""
     if fmt not in STILL_EXT:
         raise ValueError(f"format must be one of {', '.join(STILL_EXT)}, got {fmt!r}")
@@ -113,11 +117,13 @@ def save_still(source: str | Path, at: float, out: str | Path, *, fmt: str = "pn
     if info is None:
         raise RuntimeError(no_picture("This source" if is_url else Path(source).name))
 
+    crop_chain, frame = plan_crop(source, crop) if crop is not None else (None, None)
+
     ass = None
     if burn_cues is not None:
         # One picture has no clock to keep: the line covers whatever time the frame gets.
         shown = [Cue(c.index, 0.0, 10.0, c.text) for c in lines_at(burn_cues, at)]
-        frame = _shown_frame(source)
+        frame = frame or _shown_frame(source)
         ass = render_clip_ass(shown, window_start=0.0, window_end=10.0, frame=frame)
         if ass is None:
             raise RuntimeError(f"No subtitle line is on screen at {format_timestamp(at)}.")
@@ -140,7 +146,7 @@ def save_still(source: str | Path, at: float, out: str | Path, *, fmt: str = "pn
             args = ["ffmpeg", "-nostdin", "-y", "-v", "error",
                     *(_URL_INPUT_FLAGS if is_url else []),
                     "-ss", f"{seek:.6f}", "-i", _argv_path(source),
-                    "-map", "0:V:0", *count, "-vf", _filters(info, fmt, draw),
+                    "-map", "0:V:0", *count, "-vf", _filters(info, fmt, draw, crop_chain),
                     *_ENCODE[fmt], "-f", "image2", "-update", "1", _argv_path(part)]
             try:
                 return subprocess.run(args, capture_output=True, text=True, timeout=_TIMEOUT)

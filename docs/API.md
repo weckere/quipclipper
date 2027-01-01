@@ -1502,7 +1502,7 @@ sidecars existed get one from `POST /api/clips/backfill` (`clips.backfill`), mar
 | `cues_source` | Which subtitles `cues` came from: see [Subtitle cues](#subtitle-cues). Present exactly when `cues` is. |
 | `codec`, `channels`, `sample_rate`, `video_codec`, `duration` | From ffprobe after the cut (the first audio stream). |
 | `jellyfin` | `{id, type, show, season, episode, title, year}` when Jellyfin knows the source, else `null`. |
-| `lossless`, `audio_format`, `burned_subs`, `set`, `split`, `size` | The cut's options (`burned_subs` only as `true`, on a clip or still with its subtitles in the picture), the LeadStinger set a sent line went to, whether a channel split wrote it, its size in bytes. |
+| `lossless`, `audio_format`, `burned_subs`, `crop`, `crop_at`, `set`, `split`, `size` | The cut's options (`burned_subs` only as `true`, on a clip or still with its subtitles in the picture; `crop` and `crop_at` as the request gave them, only on a cropped one), the LeadStinger set a sent line went to, whether a channel split wrote it, its size in bytes. |
 | `name`, `items` | Sets only: the set's name and its tiles (`title`, `notes`, `source`, `line`, `padding`, `trim_start`, `trim_end`, and `cues` + `cues_source` when the tile has subtitles). |
 | `parsed` | Backfill only: `{season, episode, year}` read from the names. |
 
@@ -1627,6 +1627,8 @@ CLI).
 | `remux_first` | `false` | Remux a non-MKV source to a temp MKV first (mkvmerge backend). |
 | `embed_subs` | `true` | Mux the sidecar subtitle into a lossless video clip. |
 | `burn_subs` | `false` | Burn the subtitles into the picture of a video clip: the lines search reads for the file (`track` picks others), as in the clip's [`cues`](#subtitle-cues). Always re-encodes: `lossless` left out counts as `false`, and `lossless: true` or another `kind` is 400. An audio-only source is cut as audio without them. The job fails when the source has no subtitles. |
+| `crop` | — | Keep only part of the picture of a video clip or GIF: a ratio `"W:H"` (`"9:16"`, `"1:1"`, `"4:5"`, `"16:9"` or any other; the largest box of that shape), or a rectangle `"X,Y,W,H"`. All numbers of a rectangle and of `crop_at` are percentages of the picture as it is shown, so they mean the same on any resolution. Width and height come out even, pixels square, and `burn_subs` lines are laid out inside the crop. Always re-encodes: `lossless` left out counts as `false`, and for a video clip `lossless: true` is 400. So are `kind: "audio"`, a source with no video (it isn't cut as audio) and a crop that isn't one; the job fails when a side would be under 16 pixels. |
+| `crop_at` | `"50,50"` | Where a `crop` ratio sits, `"X,Y"` in percent of the room it leaves: `"0,50"` is the left edge, `"100,50"` the right. Not with a rectangle. |
 | `default_sub_track` | — | Subtitle track (s:N) to mark as the default in the saved video clip. |
 | `chapters` | `true` | Keep chapters (mkvmerge). |
 | `template` | default | Output-name template; default `{source}/{timestamp}_{cue}_{folder}`. Tokens, and which come from Jellyfin: [docs/CLI.md](CLI.md#settings). |
@@ -1645,6 +1647,7 @@ any clip, whose one file is the picture.
 | `burn_subs` | `false` | Draw the subtitle line on screen at `at` into the picture, in the style and from the lines of [a clip's `burn_subs`](#post-apiclip-body). The job fails when no line is on screen then. |
 | `track` | auto | Subtitle track (s:N) for `burn_subs`. |
 | `cue_text` | — | Dialogue for the `{cue}` naming token. |
+| `crop`, `crop_at` | — | Keep only part of the picture, as [a clip's `crop`](#post-apiclip-body) does. |
 | `template` | default | Output-name template, as for a clip. `{timestamp}` and `{end}` are both `at`; a name already taken gets `_2`, `_3`…. |
 
 ## Worked example: find a line and cut an audio clip
