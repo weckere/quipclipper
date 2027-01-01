@@ -547,8 +547,12 @@ def _crop_meta(req: ClipRequest | StillRequest) -> dict:
     return {k: v.strip() for k in ("crop", "crop_at") if (v := getattr(req, k) or "").strip()}
 
 
-def _nothing_to_crop(name: str) -> HTTPException:
-    return HTTPException(status_code=400,
+class NothingToCrop(HTTPException):
+    """A crop of a source with no video. The reply's ``code`` tells a batch that it can skip
+    this one and go on."""
+
+    def __init__(self, name: str):
+        super().__init__(status_code=400,
                          detail=f"{name} has no video, so there is nothing to crop.")
 
 
@@ -1064,6 +1068,11 @@ def create_app(settings: Settings | None = None,
     app = FastAPI(title="QuipClipper", version=__version__, lifespan=lifespan)
     app.state.settings = settings
     app.state.play_targets = play
+
+    @app.exception_handler(NothingToCrop)
+    async def _no_video(request: Request, exc: NothingToCrop):
+        return JSONResponse(status_code=exc.status_code,
+                            content={"detail": exc.detail, "code": "no_video"})
 
     @app.exception_handler(RequestValidationError)
     async def _invalid_request(request: Request, exc: RequestValidationError):
@@ -4550,7 +4559,7 @@ def create_app(settings: Settings | None = None,
                     yt_aux = audio_url if req.kind == "video" else None
         elif seg is not None:
             if crop is not None:
-                raise _nothing_to_crop("An audiobook chapter")
+                raise NothingToCrop("An audiobook chapter")
             ep = _resolve(epub_ref)
             try:
                 # ffmpeg/mkvmerge need a seekable file; extract a temp now and
@@ -4576,7 +4585,7 @@ def create_app(settings: Settings | None = None,
                     raise HTTPException(status_code=404, detail=f"Not found: {req.path}")
                 if crop is not None and (video.suffix.lower() in (*AUDIO_EXTS, ".epub")
                                          or not has_picture(video)):
-                    raise _nothing_to_crop((name_source or video).name)
+                    raise NothingToCrop((name_source or video).name)
 
                 # An audio-only source (podcast/audiobook) can't produce a video clip;
                 # coerce a stray video request to audio so batch export and the CLI don't

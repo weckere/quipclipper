@@ -559,7 +559,7 @@ COMMANDS: tuple[Command, ...] = (
             ui="✂ Make clip (with its options); ✂ on a search hit"),
     Command("clip.batch", "Cut one clip per JSON line on stdin: search hits, bookmarks "
             "or clips-library entries (pipe from search.folder, bookmark.list or "
-            "clips.list with --json).", None, None,
+            "clips.list with --json). With --crop, a row with no video is skipped.", None, None,
             params=(Param("path", "str", "Media file for hits that don't carry one "
                           "(search.item results).", where=CLIENT),
                     *_CLIP_OPTIONS, *_JOB_FOLLOW),

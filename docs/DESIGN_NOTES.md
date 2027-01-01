@@ -334,7 +334,10 @@ path: opt-in, and refused with `lossless: true`.
 - *Even numbers.* Width, height and offsets are rounded to even ones: 4:2:0 video stores
   colour for two by two pixels. A ratio can be off by a pixel for it.
 - *Audio-only sources are refused.* Burn-in is dropped when such a source is cut as audio; a
-  crop asked for and silently not made would pass unnoticed.
+  crop asked for and silently not made would pass unnoticed. The 400 carries `code:
+  "no_video"`, and a batch (`clip.batch`, the web app's bars) skips such a row, says so and
+  cuts the rest: a folder search mixes films and podcasts, and one episode
+  shouldn't stop it (D-208).
 - *The box in the browser* does the same arithmetic (`cropBox` in `app.js`); a test runs both
   on the same cases.
 

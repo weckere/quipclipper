@@ -1711,11 +1711,22 @@ def _client_clip_batch(c: Context, v: dict) -> Any:
         shared["lossless"] = not (shared.get("burn_subs") or shared.get("crop"))  # these re-encode
     shared["template"] = shared.get("template") or c.settings.get("clip_template")
     cmd = reg.BY_ID["clip.create"]
-    jobs = []
+    jobs, skipped = [], []
     for item in rows:
-        jobs.append(execute(c, cmd, _batch_clip_values(item, shared, v.get("path"))))
+        values = _batch_clip_values(item, shared, v.get("path"))
+        try:
+            jobs.append(execute(c, cmd, values))
+        except CliError as exc:
+            if exc.code != "no_video":
+                raise
+            # --crop and an audio-only source: nothing to cut from this row, as in the web app.
+            skipped.append({"path": values["path"], "error": str(exc)})
+            typer.secho(f"Skipped: {exc}", fg="yellow", err=True)
+    if not jobs:
+        raise CliError(f"Nothing to clip, {len(skipped)} skipped: {skipped[0]['error']}",
+                       code="no_video", exit_code=EXIT_USAGE)
     if not v.get("wait", True):
-        return {"jobs": jobs}
+        return {"jobs": jobs, "skipped": skipped}
     out_dir = v.get("out_dir") or c.settings.get("out_dir")
     done, failed = [], []
     for j in jobs:
@@ -1727,7 +1738,7 @@ def _client_clip_batch(c: Context, v: dict) -> Any:
                                "may still run on the server (quipclipper jobs).",
                                code="interrupted") from None
             failed.append({"job_id": j["job_id"], "error": str(exc)})
-    result = {"jobs": done, "failed": failed}
+    result = {"jobs": done, "failed": failed, "skipped": skipped}
     if failed:
         if c.json:
             typer.echo(_dump(result))

@@ -3,6 +3,7 @@ default, and the web app's crop box. The cropping itself is the engine's (tests/
 
 from __future__ import annotations
 
+import io
 import json
 import re
 import shutil
@@ -80,6 +81,7 @@ def test_a_source_with_no_video_is_refused_not_cut_as_audio(tmp_path):
                           ({"path": str(media / "book.epub") + "#seg=0"}, True)):
         r, _job, kw = _post(client, {**body, "crop": "1:1"}, picture)
         assert r.status_code == 400 and "nothing to crop" in r.json()["detail"], body
+        assert r.json()["code"] == "no_video"
         assert kw is None
 
 
@@ -105,6 +107,51 @@ def test_a_cropped_batch_re_encodes_by_default(tmp_path, capsys, monkeypatch):
         code = cli.main(["clip.batch", "--crop", "4:5"], transport=AppTransport(client))
     assert code == 0, capsys.readouterr()
     assert cut.call_args.kwargs["lossless"] is False and cut.call_args.kwargs["crop"]
+
+
+def _batch(client, rows, monkeypatch, *args):
+    monkeypatch.setattr("sys.stdin", io.StringIO(json.dumps(rows)))
+    with patch("quipclipper_web.app.cut_clip", side_effect=_fake_cut) as cut, \
+            patch("quipclipper_web.app.has_picture", return_value=True):
+        code = cli.main(["--json", "clip.batch", "--crop", "1:1", *args],
+                        transport=AppTransport(client))
+    return code, cut
+
+
+@pytest.mark.parametrize("args", [(), ("--no-wait",)])
+def test_a_cropped_batch_skips_what_has_no_video(tmp_path, capsys, monkeypatch, args):
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "config"))
+    client, media, _clips = _client(tmp_path)
+    talk = media / "talk.mp3"
+    talk.write_bytes(b"")
+    rows = [{"path": str(p), "start": 100.0, "end": 103.0} for p in (talk, _source(media))]
+    code, _cut_mock = _batch(client, rows, monkeypatch, *args)
+    out, err = capsys.readouterr()
+    assert code == 0, err
+    result = json.loads(out.splitlines()[-1])
+    assert len(result["jobs"]) == 1
+    (skipped,) = result["skipped"]
+    assert skipped["path"] == str(talk) and "talk.mp3 has no video" in skipped["error"]
+    assert "Skipped: talk.mp3 has no video" in err
+
+
+def test_a_cropped_batch_of_audio_only_fails(tmp_path, capsys, monkeypatch):
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "config"))
+    client, media, _clips = _client(tmp_path)
+    talk = media / "talk.mp3"
+    talk.write_bytes(b"")
+    code, cut = _batch(client, [{"path": str(talk), "start": 1, "end": 2}], monkeypatch)
+    assert code == 2 and not cut.called
+    assert json.loads(capsys.readouterr().out)["error"]["code"] == "no_video"
+
+
+def test_any_other_refusal_still_stops_the_batch(tmp_path, capsys, monkeypatch):
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "config"))
+    client, media, _clips = _client(tmp_path)
+    rows = [{"path": str(media / "gone.mkv"), "start": 1, "end": 2}]
+    code, _cut_mock = _batch(client, rows, monkeypatch)
+    assert code == 1
+    assert json.loads(capsys.readouterr().out)["error"]["code"] == "not_found"
 
 
 # --- the web app --------------------------------------------------------------------------
@@ -174,3 +221,66 @@ def test_the_controls():
     # A finger on the box drags it instead of scrolling the page.
     css = (FRONTEND / "styles.css").read_text()
     assert "touch-action: none" in re.search(r"^\.crop-box \{(.*?)^\}", css, re.M | re.S).group(1)
+
+
+@needs_frontend
+def test_the_batch_bars_offer_the_same_shapes():
+    html, js = (FRONTEND / "index.html").read_text(), _js()
+    for bar in ("search", "bm"):
+        select = re.search(rf'<select id="{bar}-batch-crop">.*?</select>', html, re.S).group(0)
+        assert re.findall(r'value="([^"]*)"', select) == ["", *CROP_RATIOS]
+        assert '<option value="" selected>Off</option>' in select
+    # It re-encodes, so it locks Exact.
+    assert "`${prefix}-batch-burn`, `${prefix}-batch-crop`)" in _function("wireBatchBar")
+
+
+_PAGE = """
+const els = {};
+const $ = (id) => (els[id] ??= id.startsWith("clips-batch-crop") ? null
+  : { checked: false, value: "", textContent: "", options: [{ text: "Passthrough" }], selectedIndex: 0 });
+const CHAN_GROUPS = [], clipTemplateFrom = () => "", escapeHtml = (s) => s;
+"""
+
+
+def _run_page(names: tuple[str, ...], script: str):
+    """What ``script`` (the body of an async function) returns, run with app.js's functions
+    ``names`` and a page of stand-in elements."""
+    code = "\n".join([_PAGE, *map(_function, names),
+                      f"(async () => {{ {script} }})().then((v) => console.log(JSON.stringify(v)));"])
+    out = subprocess.run([NODE, "-e", code], capture_output=True, text=True, timeout=PATIENCE)
+    assert out.returncode == 0, out.stderr
+    return json.loads(out.stdout)
+
+
+@needs_frontend
+@needs_node
+def test_a_batch_sends_its_crop_with_video_only():
+    got = _run_page(("batchOptions", "updateBatchSummary"), """
+      $("bm-batch-crop").value = "9:16"; $("bm-batch-exact").checked = true;
+      $("bm-batch-format").value = "lossless";
+      const seen = () => { updateBatchSummary("bm"); const o = batchOptions("bm");
+        return [o.kind, o.crop ?? null, o.lossless, $("bm-batch-summary").innerHTML.includes("Crop 9:16")]; };
+      const video = seen(); $("bm-batch-audio").checked = true;
+      return [video, seen(), batchOptions("clips").crop ?? null];""")
+    assert got == [["video", "9:16", False, True], ["audio", None, True, False], None]
+
+
+@needs_frontend
+@needs_node
+@pytest.mark.parametrize("rows,want", [
+    (["a.mkv", "talk.mp3"], "1/1 exported ✓ — see the Clips library · 1 skipped: no video"),
+    (["talk.mp3"], "1 skipped: no video"),
+    (["a.mkv", "bad", "talk.mp3"], "1/1 exported ✓ — see the Clips library · "
+                                   "1 failed to submit: bad file · 1 skipped: no video"),
+    (["a.mkv"], "1/1 exported ✓ — see the Clips library")])
+def test_a_batch_says_what_it_skipped_when_it_is_done(rows, want):
+    assert _run_page(("pollBatch", "runBatchExport"), f"""
+      globalThis.batchBoxes = () => {json.dumps(rows)};
+      globalThis.postJSON = async (_url, path) => {{
+        if (path === "talk.mp3") throw Object.assign(new Error("no video"), {{ code: "no_video" }});
+        if (path === "bad") throw new Error("bad file");
+        return {{ job_id: path }};
+      }};
+      globalThis.getJSON = async () => ({{ status: "done" }});
+      await new Promise((done) => runBatchExport("bm", (cb) => cb, done));
+      return $("bm-batch-status").textContent;""") == want

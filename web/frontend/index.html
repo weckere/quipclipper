@@ -240,6 +240,15 @@
           <span id="search-chan-groups" class="chan-groups" hidden></span>
           <label class="checkbox-label" title="Re-encode video to H.264 so each clip is frame-exact (video only)."><input id="search-batch-exact" class="switch" type="checkbox" checked /> Exact (re-encode)</label>
           <label class="checkbox-label" title="Draw the subtitle lines into the picture, so they show in any player and anywhere you post the clip. Always re-encodes the video (Exact)."><input id="search-batch-burn" class="switch" type="checkbox" /> Burn in subtitles</label>
+          <label class="batch-crop" title="Keep only the middle of the picture, in this shape. Video only: an audio file in the selection is skipped. Always re-encodes the video (Exact).">Crop
+            <select id="search-batch-crop">
+              <option value="" selected>Off</option>
+              <option value="9:16">9:16</option>
+              <option value="1:1">1:1</option>
+              <option value="4:5">4:5</option>
+              <option value="16:9">16:9</option>
+            </select>
+          </label>
           <label>Format
             <select id="search-batch-format" title="Passthrough keeps the source's own streams (no re-encode); FLAC and WAV are lossless audio">
               <option value="lossless" selected>Passthrough</option>
@@ -317,6 +326,15 @@
           <span id="bm-chan-groups" class="chan-groups" hidden></span>
           <label class="checkbox-label" title="Re-encode video to H.264 so each clip is frame-exact (only applies when exporting video, i.e. with Audio only off). Audio is always cut frame-exact."><input id="bm-batch-exact" class="switch" type="checkbox" checked /> Exact (re-encode)</label>
           <label class="checkbox-label" title="Draw the subtitle lines into the picture, so they show in any player and anywhere you post the clip. Always re-encodes the video (Exact)."><input id="bm-batch-burn" class="switch" type="checkbox" /> Burn in subtitles</label>
+          <label class="batch-crop" title="Keep only the middle of the picture, in this shape. Video only: an audio file in the selection is skipped. Always re-encodes the video (Exact).">Crop
+            <select id="bm-batch-crop">
+              <option value="" selected>Off</option>
+              <option value="9:16">9:16</option>
+              <option value="1:1">1:1</option>
+              <option value="4:5">4:5</option>
+              <option value="16:9">16:9</option>
+            </select>
+          </label>
           <label>Format
             <select id="bm-batch-format" title="Passthrough keeps the source's own streams (no re-encode); FLAC and WAV are lossless audio">
               <option value="lossless" selected>Passthrough</option>

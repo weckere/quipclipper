@@ -28,9 +28,9 @@ async function postJSON(url, body) {
     body: JSON.stringify(body),
   });
   if (!resp.ok) {
-    let detail = `${resp.status}`;
-    try { detail = (await resp.json()).detail || detail; } catch {}
-    throw new Error(detail);
+    let detail = `${resp.status}`, code;
+    try { const reply = await resp.json(); detail = reply.detail || detail; code = reply.code; } catch {}
+    throw Object.assign(new Error(detail), { code });
   }
   if (/^\/api\/(clip|youtube|media|items\/transcribe|search\/folder\/(index|fetch-subs|fetch-metadata|transcribe)|search\/library\/index|index\/(file|changes))/.test(url)) nudgeJobs();
   return resp.json();
@@ -6497,8 +6497,10 @@ function wireBatchBar(prefix) {
   // Split channels is a sub-option of Audio only (same as the clip panel):
   // enabled only when Audio only is checked, forced off otherwise. The channel
   // picker shows only while splitting.
+  const crop = $(`${prefix}-batch-crop`);  // not in the clips bar
   const applyGuard = () => {
     const audioOnly = $(`${prefix}-batch-audio`).checked;
+    if (crop) crop.disabled = audioOnly;
     const split = $(`${prefix}-batch-split`);
     split.disabled = !audioOnly;
     if (!audioOnly) split.checked = false;
@@ -6507,7 +6509,7 @@ function wireBatchBar(prefix) {
   };
   $(`${prefix}-batch-audio`).onchange = applyGuard;
   $(`${prefix}-batch-split`).onchange = applyGuard;
-  if ($(`${prefix}-batch-burn`)) wireExactLock(`${prefix}-batch-exact`, `${prefix}-batch-burn`);
+  if ($(`${prefix}-batch-burn`)) wireExactLock(`${prefix}-batch-exact`, `${prefix}-batch-burn`, `${prefix}-batch-crop`);
   applyGuard();  // set initial disabled state
 
   // Options live behind a toggle; their current values show as chips so the bar stays short.
@@ -6532,6 +6534,8 @@ function updateBatchSummary(prefix) {
   if (exact && !$(`${prefix}-batch-audio`).checked && exact.checked) chips.push("Exact");
   const burn = $(`${prefix}-batch-burn`);
   if (burn && !$(`${prefix}-batch-audio`).checked && burn.checked) chips.push("Subtitles burned in");
+  const crop = $(`${prefix}-batch-crop`);
+  if (crop && !$(`${prefix}-batch-audio`).checked && crop.value) chips.push(`Crop ${crop.value}`);
   const fmt = $(`${prefix}-batch-format`);
   chips.push(fmt.options[fmt.selectedIndex].text);
   const tpl = $(`${prefix}-batch-template`).value.trim();
@@ -6553,6 +6557,7 @@ function batchOptions(prefix) {
   const exactEl = $(`${prefix}-batch-exact`);
   const reencodeVideo = exactEl != null && exactEl.checked && kind === "video";
   const burnEl = $(`${prefix}-batch-burn`);
+  const cropEl = $(`${prefix}-batch-crop`);
   // Which channel groups to export when splitting (e.g. just Center). All boxes
   // checked = every group (same as omitting it); none checked falls back to all.
   let splitGroups;
@@ -6569,6 +6574,8 @@ function batchOptions(prefix) {
     backend: "auto",
     embed_subs: !(audioOnly || split),
     burn_subs: burnEl != null && burnEl.checked && kind === "video",
+    // A shape only, in the middle of the picture (crop_at's default): there is no box to drag.
+    crop: cropEl != null && kind === "video" && cropEl.value ? cropEl.value : undefined,
     split_channels: split,
     split_groups: splitGroups,
     split_format: fmt === "lossless" ? "wav" : fmt,
@@ -6579,10 +6586,12 @@ function batchOptions(prefix) {
   };
 }
 
-/** Poll a set of job ids until all finish, updating a status element. */
-function pollBatch(jobIds, statusEl, onDone) {
+/** Poll a set of job ids until all finish, updating a status element. `note` says what wasn't
+ *  submitted, and stays in the status. */
+function pollBatch(jobIds, statusEl, onDone, note = "") {
   const total = jobIds.length;
-  if (!total) { statusEl.textContent = ""; if (onDone) onDone(); return; }
+  if (!total) { statusEl.textContent = note; if (onDone) onDone(); return; }
+  const tail = note && ` · ${note}`;
   const tick = async () => {
     // A job cleared from the Jobs list (404) or cancelled is finished as far as this
     // bar is concerned: count it, or the bar waits for it forever.
@@ -6600,19 +6609,20 @@ function pollBatch(jobIds, statusEl, onDone) {
     if (done + failed + gone >= total) {
       const extra = [failed && `${failed} failed`, gone && `${gone} cancelled or cleared`]
         .filter(Boolean).join(", ");
-      statusEl.textContent = extra
+      statusEl.textContent = (extra
         ? `${done}/${total} exported, ${extra}`
-        : `${done}/${total} exported ✓ — see the Clips library`;
+        : `${done}/${total} exported ✓ — see the Clips library`) + tail;
       if (onDone) onDone();
     } else {
-      statusEl.textContent = `Exporting… ${done + failed}/${total}`;
+      statusEl.textContent = `Exporting… ${done + failed}/${total}${tail}`;
       setTimeout(tick, 1000);
     }
   };
   tick();
 }
 
-/** Submit one /api/clip job per selected row; bodyFor maps a checkbox to a body. */
+/** Submit one /api/clip job per selected row; bodyFor maps a checkbox to a body. A crop skips
+ *  the rows with no video (as clip.batch does); the status says how many. */
 async function runBatchExport(prefix, bodyFor, onDone) {
   const boxes = batchBoxes(prefix, true);
   if (!boxes.length) return;
@@ -6621,22 +6631,21 @@ async function runBatchExport(prefix, bodyFor, onDone) {
   btn.disabled = true;
   status.textContent = "Submitting…";
   const jobIds = [];
-  const failures = [];
+  const failures = [], skipped = [];
   for (const cb of boxes) {
     try {
       const r = await postJSON("/api/clip", bodyFor(cb));
       jobIds.push(r.job_id);
     } catch (err) {
-      failures.push(err.message);
+      (err.code === "no_video" ? skipped : failures).push(err.message);
     }
   }
-  if (failures.length) {
-    status.textContent = `${failures.length} failed to submit: ${failures[0]}`;
-  }
+  const note = [failures.length && `${failures.length} failed to submit: ${failures[0]}`,
+    skipped.length && `${skipped.length} skipped: ${skipped[0]}`].filter(Boolean).join(" · ");
   pollBatch(jobIds, status, () => {
     btn.disabled = false;
     if (onDone) onDone();
-  });
+  }, note);
 }
 
 $("clips-batch-export").onclick = () => {

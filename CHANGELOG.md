@@ -38,6 +38,11 @@ Every commit on `dev` that changes behaviour adds a line under **Unreleased**;
   `--burn-size` and `--burn-position` (the clip commands and `clip.still`; the batch and
   `clip.nowplaying` take the last two), in the API `burn_lines`, `burn_size` and
   `burn_position`. The clip's metadata says what was burned in.
+- **Crop a batch.** The batch options of the search results and of the bookmarks have **Crop**
+  too (9:16, 1:1, 4:5, 16:9, from the middle of the picture). A selected audio file has no
+  picture to crop: it is skipped and the rest are cut, in the web app and in `clip.batch
+  --crop`, which used to stop there. The batch's status keeps saying what was skipped or
+  couldn't be submitted; `clip.batch` lists it as `skipped`.
 
 ### Machine transcription (M21)
 

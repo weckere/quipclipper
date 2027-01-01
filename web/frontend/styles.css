@@ -534,6 +534,8 @@ input[type="checkbox"].switch:disabled { cursor: default; }
 }
 .batch-bar select { width: auto; min-width: 8rem; margin-top: 0; }
 .batch-bar select option:disabled { color: var(--faint); }
+.batch-bar .batch-crop select { min-width: 0; }
+.batch-crop:has(select:disabled) { opacity: 0.45; }
 .batch-bar input[type="number"] { width: 4.5rem; }
 .batch-template-label { display: flex; align-items: center; gap: 0.35rem; color: var(--dim); flex: 0 1 auto; min-width: 0; max-width: 100%; }
 .batch-bar .clip-template-input {

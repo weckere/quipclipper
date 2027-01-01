@@ -299,10 +299,11 @@ def _error_from(resp: Response, path: str = "") -> CliError:
         return CliError(f"The server redirected to {where} (HTTP {resp.status}); use that "
                         "address as --server / QC_URL.", code="redirect",
                         exit_code=EXIT_NO_SERVER)
-    files = None
+    files = code = None
     try:
         reply = resp.json()
         detail = reply.get("detail")
+        code = reply.get("code")  # "no_video": POST /api/clip with a crop of an audio source
         files = reply.get("files")  # POST /api/index/file: why each path wasn't queued
     except Exception:  # noqa: BLE001 — a non-JSON error page
         detail = None
@@ -321,7 +322,8 @@ def _error_from(resp: Response, path: str = "") -> CliError:
     if resp.status == 403:
         return CliError(message, code="forbidden", exit_code=EXIT_USAGE)
     if resp.status == 422 or resp.status == 400:
-        return CliError(message, code="bad_request", exit_code=EXIT_USAGE)
+        return CliError(message, code="no_video" if code == "no_video" else "bad_request",
+                        exit_code=EXIT_USAGE)
     if resp.status == 404:
         if path.startswith(_PATH_ROUTES) or path in ("/api/clip", "/api/clip/still"):
             message += (" (paths are resolved on the server; use --local for a file on "

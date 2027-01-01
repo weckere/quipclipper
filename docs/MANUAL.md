@@ -270,7 +270,7 @@ Matches under 60 are left out (`--min-score` in the CLI, `min_score` in the API)
 - Tick lines (or **Select all**) to act on several: **Bookmark selected**, **Clip
   selected**, and the **Send to LeadStinger** toggle beside it. **Options** opens the
   batch options: Video / Audio only, Split channels (pick the channel groups), Exact,
-  Burn in subtitles, Format and the Name template.
+  Burn in subtitles, [Crop](#cropping), Format and the Name template.
 
 ### The workspace
 
@@ -1069,7 +1069,11 @@ quipclipper clip "make it so" -v episode.mkv --crop 25,0,50,100
 - It is always a re-encode, so it can't be combined with `--lossless`. Width and height are
   rounded to even numbers, and a DVD's narrow pixels are made square, so the crop has the
   shape you asked for everywhere.
-- A file with no video is refused, rather than cut as audio.
+- The batch options of the search results and the bookmarks have the shapes too, without the
+  box: each clip keeps the middle of its picture. `clip.batch` takes `--crop` and `--crop-at`.
+- A file with no video is refused, rather than cut as audio. In a batch it is skipped and the
+  rest are cut; the web app's status and `clip.batch` (on stderr, and as `skipped` in its
+  `--json` output) say so.
 
 ### Still frames
 
