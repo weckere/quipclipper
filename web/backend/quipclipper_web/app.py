@@ -72,9 +72,17 @@ from quipclipper.mkv import (
     is_matroska,
     mkvmerge_available,
 )
+from quipclipper.burn import BURN_ALONE, BURN_POSITIONS, BURN_SIZES, BurnStyle, burn_style
 from quipclipper.crop import Crop, parse_crop
 from quipclipper.search import Prefilter
-from quipclipper.still import STILL_EXT, free_path, has_picture, no_picture, save_still
+from quipclipper.still import (
+    STILL_EXT,
+    free_path,
+    has_picture,
+    lines_at,
+    no_picture,
+    save_still,
+)
 from quipclipper.search import search as engine_search
 from quipclipper.subtitles import (
     AUDIO_EXTS,
@@ -408,6 +416,20 @@ class PlayResult(BaseModel):
     detail: str = Field("", max_length=play_targets.DETAIL_MAX)
 
 
+class BurnLine(BaseModel):
+    """One line to burn in, in the source's seconds; one with no text isn't drawn."""
+
+    start: float = Field(..., ge=0, allow_inf_nan=False)
+    end: float = Field(..., ge=0, allow_inf_nan=False)
+    text: str = Field(..., max_length=2000)
+
+
+# burn_size, burn_position and burn_lines of a clip and of a still.
+BurnSize = Annotated[str | None, Field(pattern=f"^({'|'.join(BURN_SIZES)})$")]
+BurnPosition = Annotated[str | None, Field(pattern=f"^({'|'.join(BURN_POSITIONS)})$")]
+BurnLines = Annotated[list[BurnLine] | None, Field(min_length=1, max_length=20000)]
+
+
 class ClipRequest(BaseModel):
     """JSON body for POST /api/clip — full CLI option parity."""
 
@@ -446,6 +468,11 @@ class ClipRequest(BaseModel):
     # Burn the subtitle lines (those of `track`, as search reads them) into the picture of
     # a video clip. Always a re-encode: `lossless` left out counts as false.
     burn_subs: bool = False
+    # How those lines look (quipclipper.burn), and the lines to draw instead of the file's:
+    # edited for this clip only. Refused without burn_subs.
+    burn_size: BurnSize = None
+    burn_position: BurnPosition = None
+    burn_lines: BurnLines = None
     # Crop the picture of a video clip or GIF (quipclipper.crop): a ratio "W:H" placed by
     # crop_at ("X,Y"), or a rectangle "X,Y,W,H", in percent. Always a re-encode, as above.
     crop: str | None = Field(None, max_length=64)
@@ -477,6 +504,9 @@ class StillRequest(BaseModel):
     format: str = Field("png", pattern="^(png|jpeg)$")
     # Draw the line on screen at `at` (of `track`, as search reads it) into the picture.
     burn_subs: bool = False
+    burn_size: BurnSize = None  # these three: as ClipRequest's
+    burn_position: BurnPosition = None
+    burn_lines: BurnLines = None
     track: int | None = Field(None, ge=0)
     cue_text: str | None = None  # for the {cue} naming token
     crop: str | None = Field(None, max_length=64)  # crop and crop_at: as ClipRequest's
@@ -489,6 +519,27 @@ def _parse_crop(req: ClipRequest | StillRequest) -> Crop | None:
         return parse_crop(req.crop, req.crop_at)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from None
+
+
+def _burn_look(req: ClipRequest | StillRequest) -> BurnStyle | None:
+    if not req.burn_subs and (req.burn_size or req.burn_position or req.burn_lines):
+        raise HTTPException(status_code=400, detail=f"{BURN_ALONE} Send burn_subs true.")
+    return burn_style(req.burn_size, req.burn_position)
+
+
+def _burn_lines(req: ClipRequest | StillRequest) -> list[Cue] | None:
+    """The request's own lines to burn in, or None for the source's."""
+    if req.burn_lines is None:
+        return None
+    return [Cue(i, x.start, x.end, x.text) for i, x in enumerate(req.burn_lines)]
+
+
+def _burn_meta(req: ClipRequest | StillRequest) -> dict:
+    """The sidecar's word on burned-in subtitles; a caller adds ``burned_lines``."""
+    if not req.burn_subs:
+        return {}
+    return {"burned_subs": True, **{k: v for k in ("burn_size", "burn_position")
+                                    if (v := getattr(req, k))}}
 
 
 def _crop_meta(req: ClipRequest | StillRequest) -> dict:
@@ -4363,9 +4414,9 @@ def create_app(settings: Settings | None = None,
                     continue
                 info = clipmeta.probe(Path(p))
                 split = {"split": True} if len(paths) > 1 else {}
-                extra = {}
-                if meta.get("cues"):
-                    extra["cues"] = clipmeta.clamp_cues(meta["cues"], info.get("duration"))
+                extra = {k: clipmeta.clamp_cues(meta[k], info.get("duration"))
+                         for k in ("cues", "burned_lines")
+                         if meta.get(k) and "start" in meta[k][0]}  # a still's have no times
                 clipmeta.write(Path(p), {**meta, **info, **split, **extra,
                                          "size": Path(p).stat().st_size})
             except Exception as exc:  # noqa: BLE001
@@ -4436,6 +4487,7 @@ def create_app(settings: Settings | None = None,
         chan_subset = req.channel_subset if req.channel_subset not in (None, "", "whole") else None
         if chan_subset:
             req = req.model_copy(update={"split_channels": True})
+        look = _burn_look(req)
         crop = _parse_crop(req)
         if crop is not None:
             if req.kind == "audio":
@@ -4763,10 +4815,14 @@ def create_app(settings: Settings | None = None,
                          "end": round(line_end - rng.start, 3)},
                 "cue": cue_text or None,
                 "lossless": req.lossless, "audio_format": req.audio_format,
-                **({"burned_subs": True} if req.burn_subs else {}), **_crop_meta(req),
+                **_burn_meta(req), **_crop_meta(req),
                 "jellyfin": clipmeta.jellyfin_fields(jf_entry),
                 **(meta_extra or {}),
             }
+
+            own_lines = _burn_lines(req) if req.burn_subs else None
+            if own_lines is not None:  # the file's lines stay in `cues`
+                _meta["burned_lines"] = clipmeta.window_cues(own_lines, rng.start, rng.end)
 
             _cue_args = (req.path, video, yt_vid, req.track)
 
@@ -4784,7 +4840,10 @@ def create_app(settings: Settings | None = None,
 
             def _lines_to_burn() -> list:
                 """The lines of `_add_cues`, but the cut fails without any: a clip that was
-                asked to show its subtitles must not come out bare."""
+                asked to show its subtitles must not come out bare. The request's own
+                lines need no subtitles, and may all be blank."""
+                if own_lines is not None:
+                    return own_lines
                 try:
                     cues, _source = _cue_lines(*_cue_args)
                 except (KeyError, ValueError, FileNotFoundError, RuntimeError) as exc:
@@ -4847,7 +4906,7 @@ def create_app(settings: Settings | None = None,
                         audio_codec=_audio_codec, default_sub_track=_default_sub_track,
                         video_encoder="h264_vaapi" if _hw_encode else "libx264",
                         vaapi_device=_VAAPI_DEVICE if _hw_encode else None,
-                        aux_audio=aux, burn_cues=burn_cues, crop=crop,
+                        aux_audio=aux, burn_cues=burn_cues, burn_style=look, crop=crop,
                     )]
                 finally:
                     if _epub_temp is not None:
@@ -4875,6 +4934,7 @@ def create_app(settings: Settings | None = None,
         Named by the clip template and given a metadata sidecar like a clip. A source with
         no video is refused here (400); the job fails when ``burn_subs`` finds no line on
         screen at that time, or the video ends before it."""
+        look, own_lines = _burn_look(req), _burn_lines(req)
         crop = _parse_crop(req)
         yt_vid = youtube_items.parse_ref(req.path)
         yt_meta: dict | None = None
@@ -4909,13 +4969,15 @@ def create_app(settings: Settings | None = None,
             "source": {"path": req.path, "name": clean_title(name_source),
                        "url": (yt_meta or {}).get("webpage_url")},
             "at": round(req.at, 3), "cue": req.cue_text or None,
-            **({"burned_subs": True} if req.burn_subs else {}), **_crop_meta(req),
+            **_burn_meta(req), **_crop_meta(req),
+            **({"burned_lines": [{"text": c.text.strip()} for c in lines_at(own_lines, req.at)]}
+               if own_lines is not None else {}),
             "jellyfin": clipmeta.jellyfin_fields(jf_entry),
         }
 
         def save(_job) -> list[Path]:
-            cues = None
-            if req.burn_subs:
+            cues = own_lines
+            if req.burn_subs and cues is None:
                 try:
                     cues, _source = _cue_lines(req.path, video, yt_vid, req.track)
                 except (KeyError, ValueError, FileNotFoundError, RuntimeError) as exc:
@@ -4929,7 +4991,7 @@ def create_app(settings: Settings | None = None,
                     out = free_path(target, clipmeta.in_progress)
                     held.enter_context(clipmeta.writing(out))
                 written = [save_still(src, req.at, out, fmt=req.format, burn_cues=cues,
-                                      crop=crop)]
+                                      burn_style=look, crop=crop)]
                 _write_sidecars(written, meta)
                 clipmeta.publish(written)
             return written

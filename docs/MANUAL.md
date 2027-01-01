@@ -384,7 +384,8 @@ Opening a file opens its workspace.
   it: **Before** / **After** padding in seconds (it changes the preview, the bookmark and
   the clip), **Video | Audio only**, **Exact (re-encode)** for a frame-exact video clip
   (off: a lossless copy that starts on a keyframe), **Burn in subtitles** to draw the lines
-  into the picture (it keeps Exact on; see [Burned-in subtitles](#burned-in-subtitles)),
+  into the picture, with their text, size and position to change (it keeps Exact on; see
+  [Burned-in subtitles](#burned-in-subtitles)),
   **Crop** to keep only part of the picture (it keeps Exact on too; see [Cropping](#cropping)),
   **Save frame** for a picture of the frame at the playhead (see [Still frames](#still-frames)),
   **Format** for audio (Passthrough,
@@ -803,6 +804,9 @@ quipclipper clip QUERY --video FILE [OPTIONS]
 |---|---|---|
 | `--embed-subs / --no-embed-subs` | embed | Mux the search subtitle into video clips; embedded video subtitle tracks are always kept. |
 | `--burn-subs / --no-burn-subs` | off | Burn the subtitles into the picture of a video clip (see [Burned-in subtitles](#burned-in-subtitles)). Re-encodes, so not with `--lossless`. |
+| `--burn-size` | `normal` | How large `--burn-subs` draws the lines: `small`, `normal` or `large`. |
+| `--burn-position` | `bottom` | Where it draws them: `bottom` or `top`. |
+| `--burn-lines` | — | Draw the lines in this file instead (SRT, VTT, ASS, or JSON), to fix or shorten one for this clip. |
 
 **Picture** (see [Cropping](#cropping))
 
@@ -1017,9 +1021,23 @@ quipclipper clip "make it so" -v episode.mkv --burn-subs
 - The lines are those search reads for the file: the subtitles your match was found in, or
   the ones you pick with `--track` or `--subs` (the web app: **Subtitles**), with machine
   transcript lines where the subtitles have none.
-- They are drawn in one plain style (white, black outline, bottom centre). The styles,
-  positions and fonts of an ASS file aren't kept. Image subtitles (PGS, VobSub) can't be
+- They are drawn in one plain style (white, black outline, centred). `--burn-size` makes them
+  `small` or `large`, and `--burn-position top` moves them to the top (the web app: **Text
+  size** and **Position**). The styles, positions and fonts of an ASS file aren't kept. Image subtitles (PGS, VobSub) can't be
   burned in.
+- To **change what they say** for this clip only (a machine transcript's mistake, a line too
+  long), edit the fields the web app lists under **Burn in subtitles**: the lines the clip
+  will show, its padding's too. Enter breaks a line, an emptied field leaves its line out,
+  and **Undo edits** brings the text back. The subtitle file never changes, and the edits last
+  while the file is open. On the CLI, `--burn-lines FILE` draws the lines in a file of your
+  own instead, timed as the source is: a subtitle file, or JSON
+  (`[{"start": 61.2, "end": 63, "text": "…"}]`). With a server, its script is a start:
+
+  ```bash
+  quipclipper --json item.script /shows/episode.mkv > lines.json   # then edit lines.json
+  quipclipper clip "make it so" -v /shows/episode.mkv --burn-subs --burn-lines lines.json
+  ```
+
 - It is always a re-encode: the clip is the frame-exact H.264 MP4 that **Exact** makes, with
   the text added, and can't be combined with `--lossless`.
 - It needs an ffmpeg built with libass (Debian's and the Nix packages' are) and a font for
@@ -1072,7 +1090,8 @@ quipclipper clip.still episode.mkv --at 62.5 --format jpeg --burn-subs
   template, `--out-dir` or `--out`. A name already taken gets `_2`, `_3` …; only `--out`
   replaces a file.
 - The line drawn is the one search reads at that time (`--track` or `--subs` picks others),
-  in the style of [burned-in subtitles](#burned-in-subtitles). With no line on screen then,
+  in the style of [burned-in subtitles](#burned-in-subtitles), edited, sized and placed the
+  same way (`--burn-lines`, `--burn-size`, `--burn-position`). With no line on screen then,
   nothing is saved and it says so.
 - `--crop` and `--crop-at` (the web app: **Crop**) keep part of it, as in a clip: see
   [Cropping](#cropping).

@@ -1508,7 +1508,8 @@ sidecars existed get one from `POST /api/clips/backfill` (`clips.backfill`), mar
 | `cues_source` | Which subtitles `cues` came from: see [Subtitle cues](#subtitle-cues). Present exactly when `cues` is. |
 | `codec`, `channels`, `sample_rate`, `video_codec`, `duration` | From ffprobe after the cut (the first audio stream). |
 | `jellyfin` | `{id, type, show, season, episode, title, year}` when Jellyfin knows the source, else `null`. |
-| `lossless`, `audio_format`, `burned_subs`, `crop`, `crop_at`, `set`, `split`, `size` | The cut's options (`burned_subs` only as `true`, on a clip or still with its subtitles in the picture; `crop` and `crop_at` as the request gave them, only on a cropped one), the LeadStinger set a sent line went to, whether a channel split wrote it, its size in bytes. |
+| `lossless`, `audio_format`, `burned_subs`, `burn_size`, `burn_position`, `crop`, `crop_at`, `set`, `split`, `size` | The cut's options (`burned_subs` only as `true`, on a clip or still with its subtitles in the picture; `burn_size` and `burn_position` as the request gave them, only on one that did; `crop` and `crop_at` as the request gave them, only on a cropped one), the LeadStinger set a sent line went to, whether a channel split wrote it, its size in bytes. |
+| `burned_lines` | The lines drawn into the picture, only when the request sent its own (`burn_lines`): `[{start, end, text}]` in the clip file's seconds, as `cues`, which still holds the source's. On a still, `[{text}]`. |
 | `name`, `items` | Sets only: the set's name and its tiles (`title`, `notes`, `source`, `line`, `padding`, `trim_start`, `trim_end`, and `cues` + `cues_source` when the tile has subtitles). |
 | `parsed` | Backfill only: `{season, episode, year}` read from the names. |
 
@@ -1633,6 +1634,8 @@ CLI).
 | `remux_first` | `false` | Remux a non-MKV source to a temp MKV first (mkvmerge backend). |
 | `embed_subs` | `true` | Mux the sidecar subtitle into a lossless video clip. |
 | `burn_subs` | `false` | Burn the subtitles into the picture of a video clip: the lines search reads for the file (`track` picks others), as in the clip's [`cues`](#subtitle-cues). Always re-encodes: `lossless` left out counts as `false`, and `lossless: true` or another `kind` is 400. An audio-only source is cut as audio without them. The job fails when the source has no subtitles. |
+| `burn_size`, `burn_position` | `"normal"`, `"bottom"` | How large `burn_subs` draws the lines (`small` \| `normal` \| `large`) and where (`bottom` \| `top`). 400 without `burn_subs`, as is `burn_lines`. |
+| `burn_lines` | — | The lines `burn_subs` draws, instead of the source's own: `[{"start": 61.2, "end": 63, "text": "…"}, …]` in seconds of the source, 1 to 20,000 of them. They replace all of them, so send every line the clip should show; those outside the cut are ignored, one with blank text isn't drawn, and a line break in the text is kept. The source needs no subtitles then, and its subtitle file is never changed. |
 | `crop` | — | Keep only part of the picture of a video clip or GIF: a ratio `"W:H"` (`"9:16"`, `"1:1"`, `"4:5"`, `"16:9"` or any other; the largest box of that shape), or a rectangle `"X,Y,W,H"`. All numbers of a rectangle and of `crop_at` are percentages of the picture as it is shown, so they mean the same on any resolution. Width and height come out even, pixels square, and `burn_subs` lines are laid out inside the crop. Always re-encodes: `lossless` left out counts as `false`, and for a video clip `lossless: true` is 400. So are `kind: "audio"`, a source with no video (it isn't cut as audio) and a crop that isn't one; the job fails when a side would be under 16 pixels. |
 | `crop_at` | `"50,50"` | Where a `crop` ratio sits, `"X,Y"` in percent of the room it leaves: `"0,50"` is the left edge, `"100,50"` the right. Not with a rectangle. |
 | `default_sub_track` | — | Subtitle track (s:N) to mark as the default in the saved video clip. |
@@ -1651,6 +1654,7 @@ any clip, whose one file is the picture.
 | `at` | — | **Required.** Seconds in the source, 0 or more. The job fails when the video ended more than a second before it. |
 | `format` | `"png"` | `png` \| `jpeg` (saved as `.jpg`). |
 | `burn_subs` | `false` | Draw the subtitle line on screen at `at` into the picture, in the style and from the lines of [a clip's `burn_subs`](#post-apiclip-body). The job fails when no line is on screen then. |
+| `burn_size`, `burn_position`, `burn_lines` | `"normal"`, `"bottom"`, — | How large and where that line is, and lines to take it from instead of the source's own, as for [a clip](#post-apiclip-body). |
 | `track` | auto | Subtitle track (s:N) for `burn_subs`. |
 | `cue_text` | — | Dialogue for the `{cue}` naming token. |
 | `crop`, `crop_at` | — | Keep only part of the picture, as [a clip's `crop`](#post-apiclip-body) does. |

@@ -676,7 +676,7 @@
                 <span id="crop-note" class="muted" hidden>The box doesn't show over the YouTube player: set X and Y, or change Player to Server stream.</span>
               </span>
               <span class="still-opt video-only-opt">
-                <button type="button" id="still-btn" data-action="clip.still" class="btn" title="Save the frame at the playhead as a picture in the clips library, named like a clip. With Burn in subtitles on, the line on screen is drawn into it; with a Crop, only that part is saved.">Save frame</button>
+                <button type="button" id="still-btn" data-action="clip.still" class="btn" title="Save the frame at the playhead as a picture in the clips library, named like a clip. With Burn in subtitles on, the line on screen is drawn into it, as you edited it; with a Crop, only that part is saved.">Save frame</button>
                 <select id="still-format" aria-label="Frame format" title="PNG keeps every pixel; JPEG makes a smaller file">
                   <option value="png" selected>PNG</option>
                   <option value="jpeg">JPEG</option>
@@ -689,6 +689,25 @@
                   <option value="wav">WAV</option>
                 </select>
               </label>
+              <!-- What Burn in subtitles draws (M20): app.js lists the selection's lines here. -->
+              <div id="burn-opts" class="burn-opts" role="group" aria-label="Burned-in subtitles" hidden>
+                <label>Text size
+                  <select id="burn-size" title="How large the burned-in lines are, for the clip and for Save frame">
+                    <option value="small">Small</option>
+                    <option value="normal" selected>Normal</option>
+                    <option value="large">Large</option>
+                  </select>
+                </label>
+                <label>Position
+                  <select id="burn-position" title="Where in the picture the burned-in lines are, for the clip and for Save frame">
+                    <option value="bottom" selected>Bottom</option>
+                    <option value="top">Top</option>
+                  </select>
+                </label>
+                <button type="button" id="burn-reset" class="btn ghost" title="Bring back the subtitles' own text for the lines shown here" hidden>Undo edits</button>
+                <div id="burn-lines" class="burn-lines"></div>
+                <p id="burn-note" class="muted burn-note"></p>
+              </div>
               <div id="clip-name-row" class="clip-name-row" hidden>
                 <div class="clip-range" id="clip-range-display"></div>
                 <label class="clip-template-label">Name

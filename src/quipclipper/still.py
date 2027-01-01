@@ -12,6 +12,7 @@ import subprocess
 import tempfile
 from pathlib import Path
 
+from quipclipper.burn import BurnStyle
 from quipclipper.clip import (
     _URL_INPUT_FLAGS,
     _argv_path,
@@ -95,12 +96,14 @@ def _filters(info: dict, fmt: str, draw: str | None,
 
 
 def save_still(source: str | Path, at: float, out: str | Path, *, fmt: str = "png",
-               burn_cues: list[Cue] | None = None, crop: Crop | None = None) -> Path:
+               burn_cues: list[Cue] | None = None, burn_style: BurnStyle | None = None,
+               crop: Crop | None = None) -> Path:
     """Write the frame of ``source`` shown at ``at`` seconds to ``out`` as ``fmt`` (png or
     jpeg), replacing a file of that name.
 
     ``burn_cues`` are the source's lines: the one on screen at ``at`` is drawn into the
-    picture, and with none there this fails rather than give a bare picture. ``crop`` keeps
+    picture (``burn_style``: its size and place), and with none there this fails rather
+    than give a bare picture. ``crop`` keeps
     that part of the picture, as in a clip, with the line laid out inside it. ``source``
     may be an http(s) stream URL, as in :func:`quipclipper.clip.cut_clip`."""
     if fmt not in STILL_EXT:
@@ -124,7 +127,8 @@ def save_still(source: str | Path, at: float, out: str | Path, *, fmt: str = "pn
         # One picture has no clock to keep: the line covers whatever time the frame gets.
         shown = [Cue(c.index, 0.0, 10.0, c.text) for c in lines_at(burn_cues, at)]
         frame = frame or _shown_frame(source)
-        ass = render_clip_ass(shown, window_start=0.0, window_end=10.0, frame=frame)
+        ass = render_clip_ass(shown, window_start=0.0, window_end=10.0, frame=frame,
+                              look=burn_style or BurnStyle())
         if ass is None:
             raise RuntimeError(f"No subtitle line is on screen at {format_timestamp(at)}.")
 

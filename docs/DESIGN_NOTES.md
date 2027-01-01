@@ -280,13 +280,25 @@ can't hold every source codec.
   requested start (`render_clip_ass`). With `-ss` before `-i` the decoded frames count from
   there too. The `subtitles` filter reading the source itself would need the unshifted
   clock, and reads the whole file.
-- *Style.* One plain style for every source. Keeping an ASS track's own styles would need
+- *Style.* One plain style for every source, in three sizes, at the bottom or the top
+  (`BurnStyle` in `burn.py`). Keeping an ASS track's own styles would need
   the raw track (the cache holds parsed text only) and its attached fonts.
 - *Shape.* The text is sized to the picture as shown: pixel shape goes to the filter's
   `original_size`, and a picture taller than 4:3 is measured by its width.
 - *Fonts.* libass draws nothing at all, without an error, when the system has no font. The
   Nix packages therefore set `FONTCONFIG_FILE` to the system's fonts plus DejaVu; in the
   Docker image Debian's fontconfig depends on DejaVu.
+- *Edited lines* (D-207; `burn_lines`, `--burn-lines`) come whole, with their times, and
+  stand in for the source's own. An edit that named the line it changes (by number or time)
+  would need matching, which re-read subtitles, YouTube's rolling captions and two lines at
+  one time all break. The clip's `cues` stay the source's: LeadStinger and search read those
+  as what is said. What was drawn goes to `burned_lines`, and, like the size and the
+  position, only when it was asked for. The `{cue}` of the clip's name stays the source's
+  line too.
+- *In the web app* the fields show the lines of the selection with its padding, by the
+  script it already has, and the request carries them only once one was edited. Edits are
+  kept by line while the file is open, so changing the selection or the track and coming
+  back doesn't lose them, and **Save frame** uses them too.
 
 **Still frames** (D-203; `clip.still`, `POST /api/clip/still`, `still.py`) are their own
 action rather than a kind of clip: a still has one time and no range, padding, audio or

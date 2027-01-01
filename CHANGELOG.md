@@ -30,6 +30,14 @@ Every commit on `dev` that changes behaviour adds a line under **Unreleased**;
   it. On the CLI `--crop 9:16 --crop-at X,Y` on the clip commands (GIFs too) and `clip.still`;
   in the API `crop` and `crop_at`. Off by default, since it re-encodes; a source with no
   video is refused.
+- **Edit the burned-in lines before exporting.** With **Burn in subtitles** on, the
+  workspace's clip options list the lines the clip will show as fields: fix a transcript's
+  mistake, shorten a line, or empty it to leave it out, for what you export only (the
+  subtitle file never changes). **Text size** (small, normal, large) and **Position** (bottom,
+  top) go with them, and **Save frame** uses all three. On the CLI `--burn-lines FILE`,
+  `--burn-size` and `--burn-position` (the clip commands and `clip.still`; the batch and
+  `clip.nowplaying` take the last two), in the API `burn_lines`, `burn_size` and
+  `burn_position`. The clip's metadata says what was burned in.
 
 ### Machine transcription (M21)
 

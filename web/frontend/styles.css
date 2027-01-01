@@ -489,6 +489,17 @@ input[type="checkbox"].switch:disabled { cursor: default; }
 .crop-opt[hidden], .crop-fields[hidden] { display: none; }
 .crop-opt select, .crop-opt input { margin-top: 0; font-size: 0.82rem; }
 .crop-opt input { width: 4.2rem; }
+/* What Burn in subtitles draws: size, position and the lines as fields, a row of their own. */
+.burn-opts { flex: 1 1 100%; min-width: 0; display: flex; flex-wrap: wrap; align-items: center; gap: 0.4rem 0.9rem; font-size: 0.8rem; color: var(--dim); }
+.burn-opts[hidden] { display: none; }
+.burn-opts select { margin-top: 0; font-size: 0.82rem; }
+.burn-lines { flex: 1 1 100%; min-width: 0; max-height: 11rem; overflow-y: auto; display: grid; gap: 0.3rem; padding: 2px; }
+.burn-lines:empty { display: none; }
+.burn-line { display: grid; grid-template-columns: 4rem minmax(0, 1fr); align-items: start; gap: 0.5rem; }
+.burn-at { padding-top: 0.4rem; font-family: var(--font-mono); font-variant-numeric: tabular-nums; }
+.burn-line textarea { width: 100%; min-width: 0; padding: 0.3rem 0.5rem; resize: vertical; field-sizing: content; }
+.burn-line.edited textarea { border-color: var(--accent); }
+.burn-note { flex: 1 1 100%; margin: 0; }
 .still-opt[hidden] { display: none; }  /* .video-only-opt hides it for audio files */
 .clip-btn[disabled] { opacity: 0.45; cursor: default; }
 
@@ -1122,6 +1133,7 @@ footer { padding: 2rem 1.25rem; font-size: 0.8rem; }
   }
   .opts-toggle { display: inline-flex; width: auto !important; padding: 0 0.8rem !important; }
   .ws-clip:not(.opts-open) .clip-options { display: none; }
+  .burn-lines { max-height: 7.5rem; }  /* the pinned panel has to fit the screen */
   .marks-actions .mark-icon-btn .btn-label { display: none; }
   .marks-actions .mark-icon-btn { padding: 0; width: 2.4rem; }
   .make-clip-btn { width: auto !important; padding: 0 0.9rem !important; }

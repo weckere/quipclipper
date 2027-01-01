@@ -28,6 +28,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from quipclipper import waveform
+from quipclipper.burn import BurnStyle
 from quipclipper.crop import Crop, crop_filters
 from quipclipper.waveform import pan_filter
 from quipclipper.models import Cue, Match, format_timestamp
@@ -296,10 +297,10 @@ def render_clip_srt(cues: list[Cue], *, window_start: float, window_end: float) 
 # --- burned-in subtitles ------------------------------------------------------
 
 # One plain style for every source (docs/DESIGN_NOTES.md, section 8): white with a black
-# outline at the bottom centre. "sans-serif" is whatever font the system has for it, with its
+# outline, centred; its size and place are BurnStyle's. "sans-serif" is whatever font the system has for it, with its
 # fallbacks for other scripts.
 _BURN_STYLE = ("Style: Default,sans-serif,{size},&H00FFFFFF,&H00FFFFFF,&H00000000,&H80000000,"
-               "0,0,0,0,100,100,0,0,1,{outline},{shadow},2,{side},{side},{bottom},1")
+               "0,0,0,0,100,100,0,0,1,{outline},{shadow},{alignment},{side},{side},{edge},1")
 # The frame assumed when the source can't be probed.
 _BURN_FRAME = (1920, 1080)
 
@@ -317,12 +318,14 @@ def _ass_text(text: str) -> str:
 
 
 def render_clip_ass(cues: list[Cue], *, window_start: float, window_end: float,
-                    frame: tuple[int, int] = _BURN_FRAME) -> str | None:
+                    frame: tuple[int, int] = _BURN_FRAME,
+                    look: BurnStyle = BurnStyle()) -> str | None:
     """The ASS file that burns ``cues`` into a clip of the window: the lines overlapping
     it, shifted so the clip starts at 0, or None when there are none.
 
     ``frame`` is the picture as it is shown (width, height). The text is sized to it, and by
-    its width in a picture taller than 4:3, so a phone video's lines aren't huge."""
+    its width in a picture taller than 4:3, so a phone video's lines aren't huge. ``look``
+    makes it smaller or larger, or puts it at the top."""
     events: list[str] = []
     seen = set()
     for c in cues:
@@ -339,8 +342,9 @@ def render_clip_ass(cues: list[Cue], *, window_start: float, window_end: float,
     w, h = frame
     unit = min(h, 0.75 * w) / 1080
     style = _BURN_STYLE.format(
-        size=round(62 * unit, 1), outline=round(3 * unit, 2), shadow=round(1 * unit, 2),
-        side=round(0.05 * w), bottom=round(0.05 * h))
+        size=round(62 * look.scale * unit, 1), outline=round(3 * look.scale * unit, 2),
+        shadow=round(1 * look.scale * unit, 2), alignment=look.alignment,
+        side=round(0.05 * w), edge=round(0.05 * h))
     return "\n".join([
         "[Script Info]", "ScriptType: v4.00+", f"PlayResX: {w}", f"PlayResY: {h}",
         "WrapStyle: 0", "ScaledBorderAndShadow: yes", "",
@@ -690,6 +694,7 @@ def cut_clip(
     vaapi_device: str | None = None,
     aux_audio: str | None = None,
     burn_cues: list[Cue] | None = None,
+    burn_style: BurnStyle | None = None,
     crop: Crop | None = None,
 ) -> Path:
     """Cut `source` between `rng.start` and `rng.end` into the chosen `kind`.
@@ -701,7 +706,8 @@ def cut_clip(
     addition to any embedded subtitle tracks the source already has).
 
     `burn_cues` (a re-encoded video clip only) are drawn into the picture, at their times
-    in the source: those inside the cut, in one plain style (:func:`render_clip_ass`).
+    in the source: those inside the cut, in one plain style (:func:`render_clip_ass`),
+    whose size and place `burn_style` sets.
     Everything else about the clip is as without them. Needs an ffmpeg with libass.
 
     `crop` (a re-encoded video clip or a GIF) keeps just that part of the picture, with even
@@ -793,7 +799,8 @@ def cut_clip(
     burn_filter = None
     if burn_cues:
         frame = frame or _shown_frame(source)
-        ass = render_clip_ass(burn_cues, window_start=rng.start, window_end=rng.end, frame=frame)
+        ass = render_clip_ass(burn_cues, window_start=rng.start, window_end=rng.end, frame=frame,
+                              look=burn_style or BurnStyle())
         if ass is not None:
             with tempfile.NamedTemporaryFile("w", suffix=".ass", delete=False,
                                              encoding="utf-8") as tmp:

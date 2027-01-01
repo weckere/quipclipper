@@ -167,7 +167,7 @@ def test_cli_names_it_like_a_clip_and_never_over_another(tmp_path, local):
         res = _still(tmp_path, "--at", "62.4")
         assert res.exit_code == 0, res.output
     assert [out.name for _at, out, _kw in local] == ["movie_00-01-02.png", "movie_00-01-02_2.png"]
-    assert local[0][0] == 62.4 and local[0][2] == {"fmt": "png", "burn_cues": None, "crop": None}
+    assert local[0][0] == 62.4 and local[0][2] == {"fmt": "png", "burn_cues": None, "burn_style": None, "crop": None}
 
 
 def test_cli_template_format_and_line(tmp_path, local):

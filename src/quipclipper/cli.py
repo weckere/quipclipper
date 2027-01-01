@@ -82,6 +82,13 @@ from quipclipper.mkv import (
     is_matroska,
     mkvmerge_available,
 )
+from quipclipper.burn import (
+    BURN_ALONE,
+    BURN_POSITIONS,
+    BURN_SIZES,
+    burn_style,
+    load_burn_lines,
+)
 from quipclipper.crop import parse_crop
 from quipclipper.models import Match
 from quipclipper.naming import clip_template_context, render_clip_template, resolve_template
@@ -1117,6 +1124,19 @@ def clip(
              "the lines the search reads (--track or --subs picks others), in one plain "
              "style. Always re-encodes, so not with --lossless.",
     ),
+    burn_size: Optional[Literal[tuple(BURN_SIZES)]] = typer.Option(
+        None, "--burn-size", help="How large --burn-subs draws the lines. Default: normal.",
+    ),
+    burn_position: Optional[Literal[tuple(BURN_POSITIONS)]] = typer.Option(
+        None, "--burn-position", help="Where --burn-subs draws the lines. Default: bottom.",
+    ),
+    burn_lines: Optional[Path] = typer.Option(
+        None,
+        "--burn-lines",
+        help="With --burn-subs, draw the lines in this file instead of the source's own, to "
+             "fix or shorten one for this clip: a subtitle file (SRT, VTT, ASS), or JSON, "
+             '[{"start": 61.2, "end": 63, "text": "..."}, ...], timed as the source is.',
+    ),
     crop: Optional[str] = typer.Option(
         None,
         "--crop",
@@ -1166,8 +1186,13 @@ def clip(
         typer.secho("--burn-subs re-encodes the video; it can't be combined with --lossless.",
                     fg="red", err=True)
         raise typer.Exit(code=2)
+    if (burn_size or burn_position or burn_lines) and not burn_subs:
+        typer.secho(f"{BURN_ALONE} Add --burn-subs.", fg="red", err=True)
+        raise typer.Exit(code=2)
+    look = burn_style(burn_size, burn_position)
     try:
         crop_box = parse_crop(crop, crop_at)
+        own_lines = load_burn_lines(burn_lines) if burn_lines else None
     except ValueError as exc:
         typer.secho(str(exc), fg="red", err=True)
         raise typer.Exit(code=2)
@@ -1188,7 +1213,7 @@ def clip(
     if c.remote:
         if kind == "video" and video.suffix.lower() in AUDIO_EXTS:
             kind = "audio"  # as the server (and local mode) do, before picking lossless
-            burn_subs = False
+            burn_subs, burn_size, burn_position, burn_lines = False, None, None, None
         _run_server(c, "clip.create", {
             "query": query, "path": str(video), "start": start, "end": end,
             "match_index": index, "track": track, "cue_text": cue_text, "kind": kind,
@@ -1198,7 +1223,8 @@ def clip(
             "audio_format": audio_format, "before": before, "after": after,
             "audio_tracks": audio_track, "backend": backend, "chapters": chapters,
             "remux_first": remux_first, "embed_subs": embed_subs,
-            "burn_subs": burn_subs, "crop": crop, "crop_at": crop_at,
+            "burn_subs": burn_subs, "burn_size": burn_size, "burn_position": burn_position,
+            "burn_lines": burn_lines, "crop": crop, "crop_at": crop_at,
             "split_channels": split_channels, "split_format": split_format,
             "split_groups": split_groups, "channel_subset": channel_subset,
             "include_lfe": include_lfe, "template": template, "default_sub_track": default_sub_track,
@@ -1346,7 +1372,7 @@ def clip(
         # Embedding subtitles still wants the resolved cues when a file exists.
         if embed_subs and kind == "video" and subs is not None:
             resolved = _resolve(subs, video, track, langs)
-        if burn_subs:
+        if burn_subs and own_lines is None:
             cues, _ = _local_sources(subs, video, track, langs or c.settings.get("sub_langs"))
     else:
         # The same lines search.item lists (machine ones too), so --index counts alike.
@@ -1376,7 +1402,8 @@ def clip(
         chosen_texts = [m.text for m in chosen]
         ranges = [compute_range(m, before=before, after=after) for m in chosen]
 
-    if burn_subs and not cues:
+    lines_to_burn = (own_lines or cues) if burn_subs else None
+    if burn_subs and not lines_to_burn:
         typer.secho("There are no subtitles to burn in.", fg="red", err=True)
         raise typer.Exit(code=1)
 
@@ -1485,7 +1512,8 @@ def clip(
             audio_codec=(audio_format if fullmix else None),
             video_encoder="h264_vaapi" if hw_reencode else "libx264",
             vaapi_device=vaapi_device if hw_reencode else None,
-            burn_cues=cues if burn_subs else None, crop=crop_box,
+            burn_cues=lines_to_burn, burn_style=look if burn_subs else None,
+            crop=crop_box,
         )]
 
     single = len(ranges) == 1
@@ -2233,7 +2261,15 @@ def _local_still(c: Context, v: dict) -> Any:
     except ValueError as exc:
         raise CliError(str(exc), code="usage", exit_code=EXIT_USAGE) from None
     cues = None
-    if v.get("burn_subs"):
+    if not v.get("burn_subs") and any(v.get(k) for k in ("burn_size", "burn_position",
+                                                         "burn_lines")):
+        raise CliError(f"{BURN_ALONE} Add --burn-subs.", code="usage", exit_code=EXIT_USAGE)
+    if v.get("burn_lines"):
+        try:
+            cues = load_burn_lines(v["burn_lines"])
+        except ValueError as exc:
+            raise CliError(str(exc), code="usage", exit_code=EXIT_USAGE) from None
+    elif v.get("burn_subs"):
         subs = Path(v["subs"]).expanduser() if v.get("subs") else None
         cues, _ = _local_sources(subs, video, v.get("track"), c.settings.get("sub_langs"))
     if v.get("out"):
@@ -2247,6 +2283,8 @@ def _local_still(c: Context, v: dict) -> Any:
         out = free_path(base / f"{rel}.{STILL_EXT[fmt]}")
     try:
         return {"files": [str(save_still(video, at, out, fmt=fmt, burn_cues=cues,
+                                     burn_style=burn_style(v.get("burn_size"),
+                                                           v.get("burn_position")),
                                      crop=crop))]}
     except RuntimeError as exc:
         raise CliError(str(exc), code="failed") from None

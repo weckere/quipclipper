@@ -2372,6 +2372,8 @@ async function openItem(path, name, opts) {
   clipLast = -1;
   restoreLinePads();  // the last item's free range took its pads with it
   cropReset();
+  burnEdits.clear();
+  burnDraw();
   // Tear down a previous item's YouTube embed and restore the <video> element
   // (the embed branch below re-hides it when this item uses the official player).
   destroyYtEmbed();
@@ -3969,6 +3971,7 @@ async function loadScript(path, track) {
   });
   list.appendChild(frag);
   renderDialogueMap();
+  burnDraw();
 
   // Pause auto-scroll when the user manually scrolls, resume after 5 s idle.
   list.addEventListener("scroll", onScriptManualScroll, { passive: true });
@@ -4527,6 +4530,7 @@ function wfFollowSelection() {
 
 /** The selection changed: redraw, and move the view to it unless a handle did it. */
 function wfOnSelection() {
+  burnDraw();
   updateMapSelection();
   if (!wf.path) return;
   if (!wf.fromHandle) wfFollowSelection();
@@ -5665,6 +5669,90 @@ function wireExactLock(exactId, ...lockIds) {
   lockIds.forEach((id) => $(id).addEventListener("change", sync));
 }
 
+// --- the burned-in lines (M20) --------------------------------------------------------------
+// While Burn in subtitles is on, #burn-opts lists the lines the clip will show (the padding's
+// too) as fields. An edit is for what is exported from here while the file is open; the
+// subtitle file never changes. The server draws `burn_lines` instead of the file's own.
+
+const BURN_LINES_SHOWN = 50;  // more than that (a whole episode) are burned in as they are
+const burnEdits = new Map();  // burnKey(cue) -> the edited text
+let burnShown = [];  // the lines #burn-lines has fields for, in order
+const burnKey = (c) => `${c.start}|${c.end}|${c.text}`;
+
+/** The subtitle lines of `cues` on screen between `a` and `b`, each once. */
+function burnCues(cues, a, b) {
+  const seen = new Set();
+  return cues.filter((c) => !c.synthetic && c.end > a && c.start < b
+    && !seen.has(burnKey(c)) && seen.add(burnKey(c)));
+}
+
+/** The lines the clip will show, with its padding. */
+function burnSelection() {
+  const sel = wfAnchor();
+  if (!sel) return [];
+  const r = wireRange(...sel);
+  return burnCues(scriptCues, r.start - r.before, r.end + r.after);
+}
+
+/** The burn fields of a clip's or a frame's request that shows `cues`; none while it is off.
+ *  Only what differs from the usual is sent, and the lines only once one was edited. */
+function burnBody(cues) {
+  if (!$("clip-burn").checked) return {};
+  const body = { burn_subs: true }, size = $("burn-size").value, position = $("burn-position").value;
+  if (size !== "normal") body.burn_size = size;
+  if (position !== "bottom") body.burn_position = position;
+  if (cues.some((c) => burnEdits.has(burnKey(c)))) {
+    body.burn_lines = cues.map((c) => ({ start: c.start, end: c.end, text: burnEdits.get(burnKey(c)) ?? c.text }));
+  }
+  return body;
+}
+
+/** Show the fields for the lines of the selection. Fields already there are left alone, so
+ *  a redraw never takes the one being typed in, unless they are to be made `again`. */
+function burnDraw({ again } = {}) {
+  const box = $("burn-opts"), list = $("burn-lines");
+  box.hidden = !$("clip-burn").checked || !currentItem || !!currentItem.audioOnly;
+  if (box.hidden) return;
+  const cues = burnSelection(), shown = cues.slice(0, BURN_LINES_SHOWN);
+  if (again || shown.length !== burnShown.length || shown.some((c, i) => burnKey(c) !== burnKey(burnShown[i]))) {
+    burnShown = shown;
+    list.replaceChildren(...shown.map((c) => {
+      const row = el("label", { className: "burn-line" });
+      const field = el("textarea", { rows: 1, maxlength: 2000, spellcheck: "true",
+        label: `Burned-in line at ${formatTime(c.start)}`,
+        title: "The text drawn into the picture, for this export only; Enter breaks the line, and an empty field leaves the line out" });
+      field.value = burnEdits.get(burnKey(c)) ?? c.text;
+      field.addEventListener("input", () => {
+        if (field.value === c.text) burnEdits.delete(burnKey(c));
+        else burnEdits.set(burnKey(c), field.value);
+        burnMark();
+      });
+      row.append(el("span", { className: "burn-at", text: formatTime(c.start) }), field);
+      return row;
+    }));
+  }
+  const more = cues.length - shown.length;
+  $("burn-note").textContent = !cues.length ? "No subtitle lines in the selection."
+    : "Edits change only what you export here, never the subtitles."
+      + (more > 0 ? ` ${more} more ${more > 1 ? "lines are" : "line is"} burned in unedited.` : "");
+  burnMark();
+}
+
+/** Mark the edited lines, and offer Undo edits while there are any. */
+function burnMark() {
+  const edited = burnShown.map((c) => burnEdits.has(burnKey(c)));
+  edited.forEach((on, i) => $("burn-lines").children[i].classList.toggle("edited", on));
+  $("burn-reset").hidden = !edited.includes(true);
+}
+
+$("clip-burn").addEventListener("change", () => burnDraw());
+$("burn-reset").onclick = () => {
+  burnShown.forEach((c) => burnEdits.delete(burnKey(c)));
+  burnDraw({ again: true });
+  announce("The subtitles' own text is back");
+  $("burn-size").focus();  // the button that had the focus is gone
+};
+
 // --- the crop (M20) -------------------------------------------------------------------------
 // #clip-crop picks the shape. A ratio is the largest box of that shape, placed by `at`; Custom
 // is `rect`. All in percent, as the API and --crop take them (src/quipclipper/crop.py).
@@ -5837,8 +5925,7 @@ async function makeClip() {
     lossless: !reencodeVideo && fmt === "lossless",
     backend: "auto",
     embed_subs: kind === "video",  // implicit (B17): always embed for video
-    burn_subs: kind === "video" && $("clip-burn").checked,
-    ...(kind === "video" ? cropBody() : {}),
+    ...(kind === "video" ? { ...burnBody(burnSelection()), ...cropBody() } : {}),
     split_channels: splitCh,
     split_format: fmt === "lossless" ? "wav" : fmt,
     channel_subset: splitCh ? chan : undefined,
@@ -5878,8 +5965,8 @@ async function makeClip() {
   }
 }
 
-/** Save the frame at the playhead as a picture; Burn in subtitles draws its line into it, and
- *  Crop keeps just that part. */
+/** Save the frame at the playhead as a picture; Burn in subtitles draws its line into it (as
+ *  edited in the options), and Crop keeps just that part. */
 async function saveStill() {
   if (!currentItem) return;
   const at = Math.max(0, Math.round(playerTime() * 1000) / 1000);
@@ -5890,7 +5977,7 @@ async function saveStill() {
     const data = await postJSON("/api/clip/still", {
       path: currentItem.path, at,
       format: $("still-format").value,
-      burn_subs: $("clip-burn").checked,
+      ...burnBody(burnCues(scriptCues, at - 0.01, at + 0.01)),
       ...cropBody(),
       track: selectedSubTrack(),
       cue_text: cue ? cue.text : undefined,

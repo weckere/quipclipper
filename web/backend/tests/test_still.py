@@ -44,7 +44,7 @@ def test_a_frame_lands_in_the_clips_library_with_its_metadata(tmp_path):
     assert job["status"] == "done", job
     (out,) = clips.rglob("*.png")
     assert out.relative_to(clips).as_posix().startswith("Show S01E02/00-01-42_Make_it_so_")
-    assert calls[0].args[:2] == (src, 101.5) and calls[0].kwargs == {"fmt": "png", "burn_cues": None, "crop": None}
+    assert calls[0].args[:2] == (src, 101.5) and calls[0].kwargs == {"fmt": "png", "burn_cues": None, "burn_style": None, "crop": None}
     meta = clipmeta.read(out)
     assert (meta["kind"], meta["origin"], meta["at"], meta["cue"]) == (
         "image", "still", 101.5, "Make it so.")
@@ -136,5 +136,5 @@ def test_the_button_hides_for_audio_and_its_switch_is_the_clips():
     html, js = (FRONTEND / "index.html").read_text(), (FRONTEND / "app.js").read_text()
     assert '<span class="still-opt video-only-opt">' in html and 'id="still-btn"' in html
     body = js.split("async function saveStill()")[1].split("\n}\n")[0]
-    assert 'burn_subs: $("clip-burn").checked' in body
+    assert "...burnBody(burnCues(scriptCues, at - 0.01, at + 0.01))" in body
     assert "playerTime()" in body

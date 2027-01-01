@@ -13,6 +13,8 @@ from __future__ import annotations
 from dataclasses import dataclass, field, replace
 from typing import Any
 
+from quipclipper.burn import BURN_POSITIONS, BURN_SIZES
+
 # Where a parameter goes on the wire. FILE: a local file whose bytes are the request body.
 PATH, QUERY, BODY, CLIENT, FILE = "path", "query", "body", "client", "file"
 
@@ -28,7 +30,7 @@ class Param:
     """
 
     name: str
-    type: str  # str | int | float | bool | list[str] | list[int]
+    type: str  # str | int | float | bool | list[str] | list[int] | lines (a file of them)
     help: str
     where: str = QUERY
     required: bool = False
@@ -94,6 +96,12 @@ _SEARCH_TUNING = (
     Param("max_span", "int", "Most consecutive captions one match may join.", default=3),
 )
 
+# Lines edited for one export (clip.create and clip.still): they belong to one file.
+_BURN_LINES = Param("burn_lines", "lines", "With --burn-subs, draw the lines in this file "
+                    "instead of the source's own: a subtitle file (SRT, VTT, ASS), or JSON, "
+                    "[{\"start\": 61.2, \"end\": 63, \"text\": \"...\"}, ...], timed as the "
+                    "source is. `quipclipper --json item.script FILE` prints one to edit.", where=BODY)
+
 # Clip options shared by clip.create and clip.batch (ClipRequest fields).
 _CLIP_OPTIONS = (
     Param("kind", "str", "Clip type.", where=BODY, default="video",
@@ -115,6 +123,10 @@ _CLIP_OPTIONS = (
     Param("burn_subs", "bool", "Burn the subtitles into the picture of a video clip, so they "
           "show everywhere: the lines search reads (--track picks others). Always re-encodes.",
           where=BODY, default=False),
+    Param("burn_size", "str", "How large --burn-subs draws the lines. Default: normal.",
+          where=BODY, choices=tuple(BURN_SIZES)),
+    Param("burn_position", "str", "Where --burn-subs draws the lines. Default: bottom.",
+          where=BODY, choices=tuple(BURN_POSITIONS)),
     Param("crop", "str", "Crop the picture of a video clip or GIF: a ratio (9:16, 1:1, 4:5, "
           "16:9 or any W:H), or a rectangle X,Y,W,H in percent of the picture. Always "
           "re-encodes; a source with no video is refused.", where=BODY),
@@ -525,6 +537,7 @@ COMMANDS: tuple[Command, ...] = (
                     Param("after", "float", "Seconds of padding after the line.",
                           where=BODY, default=2.0, flags=("-a",)),
                     *_CLIP_OPTIONS,
+                    _BURN_LINES,
                     *_JOB_FOLLOW,
                     Param("subs", "str", "Subtitle file (else sidecar/embedded).",
                           where=CLIENT, flags=("-s",), local_only=True),
@@ -543,7 +556,7 @@ COMMANDS: tuple[Command, ...] = (
                     Param("vaapi_device", "str", "VAAPI render node for --hwaccel.",
                           where=CLIENT, default="/dev/dri/renderD128", local_only=True)),
             mode="both", response="job", shortcut="clip",
-            ui="✂ Make clip; ✂ on a search hit"),
+            ui="✂ Make clip (with its options); ✂ on a search hit"),
     Command("clip.batch", "Cut one clip per JSON line on stdin: search hits, bookmarks "
             "or clips-library entries (pipe from search.folder, bookmark.list or "
             "clips.list with --json).", None, None,
@@ -585,6 +598,8 @@ COMMANDS: tuple[Command, ...] = (
                           "the picture, as clip.create does: one of the lines search reads "
                           "(--track picks others). Fails when there is none.",
                           where=BODY, default=False),
+                    *(p for p in _CLIP_OPTIONS if p.name in ("burn_size", "burn_position")),
+                    _BURN_LINES,
                     Param("track", "int", "Subtitle track (s:N) for --burn-subs.", where=BODY),
                     Param("cue_text", "str", "Dialogue for the {cue} name token.", where=BODY),
                     Param("crop", "str", "Crop the picture, as clip.create does: a ratio "
@@ -598,7 +613,8 @@ COMMANDS: tuple[Command, ...] = (
                     Param("out", "str", "Output path. Default: named like a clip, next to "
                           "the video.", where=CLIENT, flags=("-o",), local_only=True)),
             mode="both", response="job",
-            ui="Save frame (Selection panel), with Burn in subtitles, Crop and Frame format"),
+            ui="Save frame (Selection panel), with Burn in subtitles (its Size, Position and "
+            "edited lines), Crop and Frame format"),
 
     # --- jellyfin --------------------------------------------------------------------------
     Command("jellyfin.sessions", "What each Jellyfin client is playing: device, title, "

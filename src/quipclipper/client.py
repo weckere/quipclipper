@@ -19,6 +19,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Iterator, Optional, Protocol
 
+from quipclipper.burn import load_burn_lines
 from quipclipper.commands import BODY, FILE, PATH, QUERY, SETTINGS, Command
 
 # Exit codes (also documented in docs/CLI.md).
@@ -210,6 +211,12 @@ def _wire(value: Any, ptype: str, name: str = "") -> Any:
     split for ``path``: a folder name may contain a comma)."""
     if value is None:
         return None
+    if ptype == "lines" and isinstance(value, (str, Path)):  # `run` may pass the lines themselves
+        try:
+            return [{"start": c.start, "end": c.end, "text": c.text}
+                    for c in load_burn_lines(value)]
+        except ValueError as exc:
+            raise CliError(str(exc), code="usage", exit_code=EXIT_USAGE) from None
     if ptype.startswith("list["):
         items: list = []
         for v in (value if isinstance(value, (list, tuple)) else [value]):

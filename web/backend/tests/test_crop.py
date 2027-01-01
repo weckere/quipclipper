@@ -167,7 +167,7 @@ def test_the_controls():
     assert re.findall(r'value="([^"]*)"', select) == ["", *CROP_RATIOS, "custom"]
     assert '<option value="" selected>Off</option>' in select
     assert '<span class="crop-opt video-only-opt">' in html
-    assert '...(kind === "video" ? cropBody() : {})' in _function("makeClip")
+    assert '(kind === "video" ? { ...burnBody(burnSelection()), ...cropBody() } : {})' in _function("makeClip")
     assert "...cropBody()" in _function("saveStill")
     assert 'wireExactLock("clip-exact", "clip-burn", "clip-crop")' in js
     assert "cropReset();" in _function("openItem")
