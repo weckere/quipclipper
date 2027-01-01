@@ -159,6 +159,14 @@ Every commit on `dev` that changes behaviour adds a line under **Unreleased**;
   the pad is playing, rename it, move it on the waveform (drag or arrow keys) or by typing its
   time, play from it, remove it. CLI: `sets.edit SET -o "marker 0 add 1.5 Chorus"`,
   `marker 0 set 1 at=2` (or `name=…`), `marker 0 remove 1`.
+- **The set editor edits what an action pad does**: **Add action pad** makes one, and the
+  inspector sets what it does (play a group, fade out, stop, pause, play on), how long a fade
+  takes, and its targets: pads, or every pad, of this set or of another set kept here, in any
+  order, each with its seconds in a group. CLI: `sets.edit SET -o "add action stop All stop"`,
+  `action 2 kind=fade`, `action 2 fade=4`, `action 2 off`, `target 2 add 0` (or `all`, `SET_ID`,
+  `SET_ID:PAD`), `target 2 set 0 offset=1.5`, `target 2 move 1 0`, `target 2 remove 0`.
+  `POST /api/sets/{id}/tiles/{tile}/id` (`sets.tile-id`) gives a pad the id a target in
+  another set names it by.
 
 ## [0.12.0] - 2026-12-11
 

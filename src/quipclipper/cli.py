@@ -2232,6 +2232,37 @@ _LOCAL = {
 _STT_MODEL = ("item.transcribe", "index.transcribe", "transcribe.file")
 
 
+def _link_targets(c: Context, own: str, ops: list[dict]) -> tuple[list[dict], list[tuple]]:
+    """``ops`` with each new target in another hosted set checked and named by id, and
+    ``(its "to", the sets.tile-id path, that set's revision)`` of those whose pad has no id
+    yet: until it is asked for, theirs is a stand-in. A target in the set itself
+    (``own``) becomes a plain one."""
+    out, without_id = [], []
+    for n, op in enumerate(ops, 1):
+        to = op.get("to")
+        sid = to.get("hosted_set") if op.get("op") == "target" and isinstance(to, dict) else None
+        if not isinstance(sid, str):
+            out.append(op)
+            continue
+        tile = to.get("tile")
+        if sid == own and to.get("hosted_tile") is None:
+            out.append({**op, "to": {} if tile is None else {"tile": tile}})
+            continue
+        path = f"/api/sets/{urllib.parse.quote(sid, safe='')}"
+        there = call(c, "GET", path).json()
+        to = dict(to)
+        if tile is not None:
+            tiles = there["manifest"]["sets"][0].get("tiles") or []
+            if not isinstance(tile, int) or isinstance(tile, bool) or not 0 <= tile < len(tiles):
+                raise CliError(f"--op {n}: the set {there['name']!r} has no tile {tile!r} "
+                               f"(it has {len(tiles)})", code="usage", exit_code=EXIT_USAGE)
+            del to["tile"]
+            to["hosted_tile"] = "(given when saved)"
+            without_id.append((to, f"{path}/tiles/{tile}/id", there["revision"]))
+        out.append({**op, "to": to})
+    return out, without_id
+
+
 def _client_sets_edit(c: Context, v: dict) -> Any:
     """Read the set, apply each --op as the web editor would (setedit.py), write it back."""
     ops = []
@@ -2245,12 +2276,23 @@ def _client_sets_edit(c: Context, v: dict) -> Any:
                        exit_code=EXIT_USAGE)
     sid = urllib.parse.quote(str(v["set_id"]), safe="")
     got = call(c, "GET", f"/api/sets/{sid}").json()
-    manifest = got["manifest"]
-    for n, op in enumerate(ops, 1):
-        try:
-            manifest = setedit.apply(manifest, op)
-        except setedit.EditError as exc:
-            raise CliError(f"--op {n}: {exc}", code="usage", exit_code=EXIT_USAGE) from None
+    ops, without_id = _link_targets(c, got["id"], ops)
+
+    def applied() -> dict:
+        manifest = got["manifest"]
+        for n, op in enumerate(ops, 1):
+            try:
+                manifest = setedit.apply(manifest, op)
+            except setedit.EditError as exc:
+                raise CliError(f"--op {n}: {exc}", code="usage", exit_code=EXIT_USAGE) from None
+        return manifest
+
+    manifest = applied()
+    if without_id and not v.get("dry_run"):  # every operation is good: now the ids
+        for to, path, revision in without_id:
+            to["hosted_tile"] = call(c, "POST", path, [("base_revision", str(revision))]
+                                     ).json()["hosted_id"]
+        manifest = applied()
     if v.get("dry_run"):
         return {"dry_run": True, "revision": got["revision"], "manifest": manifest}
     base = v.get("base_revision") or got["revision"]

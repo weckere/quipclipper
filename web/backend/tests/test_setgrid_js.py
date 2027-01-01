@@ -367,3 +367,47 @@ def test_both_edit_markers_alike():
             ops.append(op)
         cases.append({"manifest": {"sets": [{"name": "S", "tiles": [tile]}]}, "ops": ops})
     assert _agree(cases) > 150
+
+
+@needs_frontend
+@needs_node
+def test_both_edit_actions_alike():
+    rng = random.Random(282)
+    sid = "0f1e2d3c4b5a6978"
+    places = [{}, {"tile": 1}, {"tile": 0}, {"tile": 9}, {"hosted_set": sid}, {"hosted_set": "x"},
+              {"hosted_set": sid, "hosted_tile": "ab"}, {"hosted_set": sid, "tile": 1}, None, 3]
+    cases = []
+    for _ in range(80):
+        tile = {"file": "", "title": "T", "kept": {"x": 1}}
+        if rng.random() < 0.7:
+            tile["action"] = {"kind": rng.choice(["fade", "release", "later"]), "kept": 2, "targets": [
+                {**rng.choice([{"set": 0, "tile": 1}, {"set": 1, "hosted_set": sid}]), "kept": k}
+                for k in range(rng.randint(0, 3))]}
+        ops = []
+        for _ in range(8):
+            op = {"op": rng.choice(["target", "target", "target", "action", "add"])}
+            if op["op"] == "add":
+                op["action"] = rng.choice(["play", "stop", "x"])
+            else:
+                op["tile"] = rng.choice([0, 0, 0, 0, 0, 1])   # 1 plays a clip
+            if op["op"] == "action":
+                op |= {"do": rng.choice(["set", "set", "set", "remove"]),
+                       "kind": rng.choice([None, "play", "pause", "play_on", "x"]),
+                       "fade": rng.choice([None, 0, "2.5", 1.0004, 99, "x"])}
+            elif op["op"] == "target":
+                op |= {"do": rng.choice(["add", "add", "set", "move", "remove"]),
+                       "to": rng.choice(places), "target": rng.randint(-1, 3),
+                       "at": rng.randint(-1, 3), "offset": rng.choice([None, 0, "1.25", 4000, -1, "x"])}
+            ops.append(op)
+        cases.append({"manifest": {"sets": [{"name": "S", "tiles": [
+            tile, {"file": "media/a.flac", "title": "A"}]}]}, "ops": ops})
+    assert _agree(cases) > 200
+
+
+@needs_frontend
+@needs_node
+def test_what_an_action_does_is_read_as_leadstinger_reads_it():
+    assert _call([["kindOf", t] for t in (
+        {}, {"action": None}, {"action": "x"}, {"action": {}}, {"action": {"kind": "stop"}},
+        {"action": {"kind": "release"}}, {"action": {"kind": "later"}})]) == [
+            None, None, None, "fade", "stop", "play_on", "later"]

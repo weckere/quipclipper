@@ -312,6 +312,39 @@ def test_replacing_a_set_without_its_links_says_so(tmp_path):
     assert len(r.json()["warnings"]) == 1 and "other hosted sets" in r.json()["warnings"][0]
 
 
+def test_a_pad_is_given_an_id_to_link_to_without_a_new_revision(tmp_path):
+    c = _client(tmp_path)
+    bridge, cues = two_sets(c)
+    before, tag = read(c, bridge), c.get(f"/api/sets/{bridge}").headers["etag"]
+
+    def give(tile, **query):
+        return c.post(f"/api/sets/{bridge}/tiles/{tile}/id", params=query, headers=CSRF)
+    given = give(0, base_revision=1).json()
+    assert (given["id"], given["tile"], given["revision"]) == (bridge, 0, 1)
+    # A browser that kept its copy is given the new one.
+    r = c.get(f"/api/sets/{bridge}", headers={"If-None-Match": tag})
+    assert r.status_code == 200 and r.headers["etag"] != tag
+    now = read(c, bridge)
+    assert (now["revision"], now["updated"]) == (1, before["updated"])
+    want = json.loads(json.dumps(before["manifest"]))
+    want["sets"][0]["tiles"][0]["hosted_id"] = given["hosted_id"]
+    assert now["manifest"] == want, "only the id is new"
+    assert give(0).json() == given                                     # asked again: the same
+    assert give(1).json()["hosted_id"] == want["sets"][0]["tiles"][1]["hosted_id"]
+    assert give(9).status_code == 404 and give(0, base_revision=2).status_code == 409
+    # An action in Cues links to it with the editor's own operation.
+    put(c, cues, setedit.apply(read(c, cues)["manifest"], {
+        "op": "target", "tile": 0, "do": "add",
+        "to": {"hosted_set": bridge, "hosted_tile": given["hosted_id"]}}))
+    assert link_states(c, cues)[-1] == ("ok", "Bridge", 0, "Red Alert")
+    assert targets(download(c, cues, linked=True)[1])[-1] == {"set": 1, "tile": 0}
+    # An editor that read Bridge before the id was given saves it: the id is put back.
+    r = c.put(f"/api/sets/{bridge}/manifest", json=before["manifest"],
+              params={"base_revision": 1}, headers=CSRF)
+    assert r.json()["revision"] == 2
+    assert link_states(c, cues)[-1] == ("ok", "Bridge", 0, "Red Alert")
+
+
 def test_a_copy_reaches_into_the_same_sets(tmp_path):
     c = _client(tmp_path)
     bridge, cues = two_sets(c)
@@ -711,6 +744,8 @@ def test_sets_read_and_sets_write_scopes_and_a_full_token(tmp_path):
     assert c.post(f"/api/sets/{sid}/media", content=flac("m"), headers=w).status_code == 200
     assert c.put(f"/api/sets/{sid}/tiles/0/file", content=flac("f"),
                  headers=w).status_code == 200
+    assert c.post(f"/api/sets/{sid}/tiles/0/id", headers=w).status_code == 200
+    assert c.post(f"/api/sets/{sid}/tiles/0/id", headers=as_(reader)).status_code == 403
     assert c.post(f"/api/sets/{sid}/duplicate", json={}, headers=w).status_code == 200
     assert c.post("/api/sets/new", json={}, headers=as_(reader)).status_code == 403
     assert c.post("/api/sets/new", json={}, headers=w).status_code == 200

@@ -123,11 +123,11 @@ def _from_place(target, index: int, sets: list[dict], ids: list[str]) -> dict | 
         tiles = _tiles(sets[at])
         if not _place(tile) or tile >= len(tiles) or not isinstance(tiles[tile], dict):
             return None
-        out[TILE] = _tile_id(tiles, tile)
+        out[TILE] = tile_id(tiles, tile)
     return out
 
 
-def _tile_id(tiles: list, at: int) -> str:
+def tile_id(tiles: list, at: int) -> str:
     """The tile's ``hosted_id``, given one if it has none of its own."""
     own = tiles[at].get(ID)
     if not isinstance(own, str) or not own or any(

@@ -453,16 +453,26 @@ narrow pad, so its longest word fits on one line.
   drag its flag at the bottom of the waveform (or use the arrow keys on it). The list stays in
   time order, and two markers of a pad can't have the same name. **▶** plays from a marker (not
   from one that is trimmed off), **×** removes it.
+- **Action pads.** A pad that plays no clip but acts on other pads when pressed in LeadStinger.
+  **Add action pad** puts one at the end of the set (an empty pad has **Make it an action
+  pad**). Choose what it does: **Play (a group)**, **Fade out** (over up to 60 s), **Stop**,
+  **Pause** or **Play on (a vamp)**. Then add its targets: pick a set, this one or another kept
+  here, and a pad of it or **Every pad**, and press **Add target**. **↑** and **↓** change their
+  order, **×** takes one off, and in a group each target has the seconds after the press that
+  it plays. A target whose pad or set is gone says so. **Remove action** leaves an empty pad, which
+  LeadStinger leaves out until it has a clip. Actions don't run in the browser. A target in
+  another set works in LeadStinger when both sets come from
+  [one file](#sets-kept-on-the-server-hosted-sets) (**With linked sets**).
 - **Audition.** **Play** (or Space on the board, or a double-click) plays the pad as
   LeadStinger would: from its trim start to its trim end, at its volume and gain, with its
   fades, looping when it loops. Play again to stop. A vamp loops until **Play on**, beside its
   times, lets it go.
 - **Everything else is kept.** Settings the editor doesn't show (hotkeys, cues and
-  subtitles, actions, outputs and sends, OSC and MIDI messages, pictures, notes
+  subtitles, outputs and sends, OSC and MIDI messages, pictures, notes
   and any field a newer LeadStinger adds) go back exactly as they were; the inspector lists
   the ones a pad has. Change them in LeadStinger. An action pad that targets other pads keeps
-  pointing at the same pads when you move them, also when they are in another set kept here;
-  the inspector names what its action is on, and says when that pad or set is gone. A set locked in LeadStinger opens read-only.
+  pointing at the same pads when you move them, also when they are in another set kept here.
+  A set locked in LeadStinger opens read-only.
 - **Saving.** Nothing is written until **Save** (Ctrl/⌘+S), which sends the whole set and
   says so beside the button; **Undo** and **Redo** (Ctrl/⌘+Z, Ctrl/⌘+Shift+Z) step through
   every change since the set was opened. If the set changed somewhere else since you opened
@@ -502,7 +512,22 @@ the clip's end), `volume` (0–1), `muted`, `gain_db`, `fade_in`, `fade_out`, `l
 `pausable` or `one_shot` (on/off), or `vamp` (`START,END` in seconds, or `off`), `add` and `file` name a clip
 `sets.add-media` uploaded, and `name NAME` renames the set. `marker TILE add SECONDS [NAME]`
 adds a marker, `marker TILE set N at=SECONDS` (or `name=NAME`) changes marker N, and
-`marker TILE remove N` removes it; markers count from 0 in time order. A set changed since `sets.edit` read it is refused (`409`).
+`marker TILE remove N` removes it; markers count from 0 in time order.
+
+`add action KIND [TITLE]` adds an action pad (`play`, `fade`, `stop`, `pause` or `play_on`),
+`action TILE kind=KIND` and `action TILE fade=SECONDS` change one, and `action TILE off` takes
+the action off. `target TILE add WHO [OFFSET]` adds a target: a pad's number, `all` (every pad
+of this set), `SET_ID:PAD` or `SET_ID` (a pad, or every pad, of another hosted set); OFFSET is
+a group's seconds. `target TILE set N offset=SECONDS`, `target TILE move N PLACE` and
+`target TILE remove N` change the list; targets count from 0. `sets.tile-id SET_ID TILE` shows
+the id a target in another set names a pad by; `sets.edit` asks for it itself.
+
+```bash
+quipclipper sets.edit 0f1e2d3c4b5a6978 -o "add action fade All out" -o "action 5 fade=4" \
+  -o "target 5 add 0" -o "target 5 add 8c7b6a5948372615:2"
+```
+
+A set changed since `sets.edit` read it is refused (`409`).
 
 ### Settings
 

@@ -297,3 +297,123 @@ def test_the_cli_spells_marker_operations(text, op):
 def test_bad_marker_spellings_are_refused(text):
     with pytest.raises(se.EditError):
         se.parse_op(text)
+
+
+SID = "0f1e2d3c4b5a6978"
+
+
+def acting(**action) -> dict:
+    """A set of three tiles whose first is an action tile (and plays no clip)."""
+    m = board([3])
+    m["sets"][0]["tiles"][0].update(file="", action=action)
+    return m
+
+
+def act(m: dict, **op) -> dict:
+    """Tile 0's action after one operation on it."""
+    return se.apply(m, {"tile": 0, **op})["sets"][0]["tiles"][0].get("action")
+
+
+def test_an_action_is_changed_field_by_field_and_keeps_the_rest():
+    m = acting(kind="stop", fade=1.5, targets=[{"set": 0}], new={"x": 1})
+    was = copy.deepcopy(m["sets"][0]["tiles"][0]["action"])
+    assert act(m, op="action", do="set", kind="play_on") == {**was, "kind": "play_on"}
+    assert act(m, op="action", do="set", fade="2.0004") == {**was, "fade": 2.0}
+    assert act(m, op="action", do="set", fade=90)["fade"] == 60    # LeadStinger's most
+    assert act(m, op="action", do="remove") is None
+    assert m["sets"][0]["tiles"][0]["action"] == was, "apply never changes its input"
+    for bad in ({"do": "set"}, {"do": "set", "kind": "explode"}, {"do": "set", "fade": "slow"},
+                {"do": "jump"}):
+        with pytest.raises(se.EditError):
+            act(m, op="action", **bad)
+
+
+def test_only_a_pad_without_a_clip_takes_an_action():
+    m = board([2])
+    with pytest.raises(se.EditError):  # LeadStinger refuses one on a tile that plays audio
+        act(m, op="action", do="set", kind="stop")
+    with pytest.raises(se.EditError):
+        act(m, op="action", do="remove")
+    with pytest.raises(se.EditError):
+        act(m, op="target", do="add", to={})
+    m["sets"][0]["tiles"][0]["file"] = ""
+    assert act(m, op="action", do="set", kind="stop") == {"kind": "stop", "fade": 3, "targets": []}
+    odd = acting()
+    odd["sets"][0]["tiles"][0]["action"] = "from the future"
+    for op in ({"op": "action", "do": "set", "kind": "stop"}, {"op": "action", "do": "remove"},
+               {"op": "target", "do": "add", "to": {}}):
+        with pytest.raises(se.EditError):
+            act(odd, **op)
+
+
+def test_a_new_action_pad_is_written_as_leadstinger_writes_one():
+    got = se.apply(board([2]), {"op": "add", "action": "stop", "title": " All stop "})
+    assert got["sets"][0]["rows"] == [3]
+    assert got["sets"][0]["tiles"][2] == {"file": "", "title": "All stop", "color": "indigo",
+                                          "action": {"kind": "stop", "fade": 3, "targets": []}}
+    with pytest.raises(se.EditError):
+        se.apply(board([2]), {"op": "add", "action": "explode"})
+
+
+def test_targets_are_added_timed_moved_and_removed():
+    first, link = {"set": 0, "tile": 1, "offset": 0.5, "new": 1}, {"set": 1, "hosted_set": SID}
+    m = acting(kind="play", targets=[first, link], new=1)
+
+    def targets(**op) -> list:
+        action = act(m, op="target", **op)
+        assert (action["kind"], action["new"]) == ("play", 1)
+        return action["targets"]
+    assert targets(do="add", to={"tile": 2}) == [first, link, {"set": 0, "tile": 2}]
+    assert targets(do="add", to={}, offset="1.5")[2] == {"set": 0, "offset": 1.5}
+    assert targets(do="add", to={"hosted_set": SID})[2] == link
+    assert targets(do="add", to={"hosted_set": SID, "hosted_tile": "ab"}, offset=0)[2] == {
+        **link, "hosted_tile": "ab"}
+    assert targets(do="set", target=1, offset=2) == [first, {**link, "offset": 2}]
+    assert targets(do="set", target=0, offset=0)[0] == {"set": 0, "tile": 1, "new": 1}
+    assert targets(do="set", target=0, offset=9999)[0]["offset"] == 3600
+    assert targets(do="move", target=0, at=1) == [link, first]
+    assert targets(do="remove", target=0) == [link]
+    for bad in ({"do": "add"}, {"do": "add", "to": {"tile": 3}}, {"do": "add", "to": {"hosted_set": "x"}},
+                {"do": "add", "to": {"hosted_set": SID, "tile": 1}},   # by place: it may move
+                {"do": "add", "to": {"hosted_set": SID, "hosted_tile": ""}},
+                {"do": "set", "target": 0}, {"do": "set", "target": 2, "offset": 1},
+                {"do": "move", "target": 0, "at": 2}, {"do": "move", "target": 0},
+                {"do": "remove", "target": -1}, {"do": "jump", "target": 0}):
+        with pytest.raises(se.EditError):
+            targets(**bad)
+    # The last one off leaves the action, with none; a list that can't be read is left alone.
+    assert act(acting(kind="stop", targets=[first]), op="target", do="remove", target=0) == {
+        "kind": "stop", "targets": []}
+    with pytest.raises(se.EditError):
+        act(acting(kind="stop", targets=[first, 7]), op="target", do="remove", target=0)
+
+
+@pytest.mark.parametrize("text, op", [
+    ("action 0 kind=play_on", {"op": "action", "do": "set", "kind": "play_on"}),
+    ("action 0 fade=2.5", {"op": "action", "do": "set", "fade": "2.5"}),
+    ("action 0 off", {"op": "action", "do": "remove"}),
+    ("target 0 add 3", {"op": "target", "do": "add", "to": {"tile": 3}}),
+    ("target 0 add all 1.5", {"op": "target", "do": "add", "to": {}, "offset": "1.5"}),
+    (f"target 0 add {SID}", {"op": "target", "do": "add", "to": {"hosted_set": SID}}),
+    (f"target 0 add {SID}:2", {"op": "target", "do": "add", "to": {"hosted_set": SID, "tile": 2}}),
+    ("target 0 add 1234567890123456", {"op": "target", "do": "add",
+                                       "to": {"hosted_set": "1234567890123456"}}),
+    ("target 0 set 1 offset=2", {"op": "target", "do": "set", "target": 1, "offset": "2"}),
+    ("target 0 move 1 0", {"op": "target", "do": "move", "target": 1, "at": 0}),
+    ("target 0 remove 1", {"op": "target", "do": "remove", "target": 1}),
+])
+def test_the_cli_spells_action_operations(text, op):
+    assert se.parse_op(text) == {"tile": 0, **op}
+
+
+def test_the_cli_spells_a_new_action_pad():
+    assert se.parse_op("add action stop All stop") == {"op": "add", "action": "stop",
+                                                       "title": "All stop"}
+
+
+@pytest.mark.parametrize("text", ["action 0", "action 0 stop", "action 0 kind", "target 0 add",
+                                  "target 0 add x", f"target 0 add {SID}:", f"target 0 add {SID}:x",
+                                  "target 0 set 1 2", "target 0 move 1", "target 0 remove 1 2"])
+def test_bad_action_spellings_are_refused(text):
+    with pytest.raises(se.EditError):
+        se.parse_op(text)

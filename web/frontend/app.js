@@ -7961,7 +7961,8 @@ const setEd = {
   focus: null,         // [row, slot] of the board's roving tab stop
   pending: new Map(),  // media name -> Blob uploaded this session (re-sent if pruned)
   list: [],            // the sets' summaries, for the sidebar
-  links: [],           // what the actions' targets in other sets were when it was read
+  links: [],           // what the actions' targets in other sets were when it was read (or added)
+  others: new Map(),   // set id -> {revision, name, tiles} of the sets targets were picked from
   locked: false,
 };
 
@@ -8138,7 +8139,11 @@ async function openSet(id, { fromLink = false } = {}) {
   $("sets-list-pane").hidden = true;
   $("set-editor").hidden = false;
   setsSidebar();
-  getJSON("/api/sets").then((d) => { setEd.list = d.sets; setsSidebar(); }).catch(() => {});
+  getJSON("/api/sets").then((d) => {
+    setEd.list = d.sets;
+    setsSidebar();
+    if (setEd.sel) setsInspector();  // the sets an action's targets can be in
+  }).catch(() => {});
   $("set-name").focus();
 }
 
@@ -8147,6 +8152,7 @@ function setsLoad(got) {
   setEd.id = got.id;
   setEd.revision = got.revision;
   setEd.links = got.links;
+  setEd.others.clear();
   setEd.history = [{ label: "as read", manifest: got.manifest }];
   setEd.at = 0;
   setEd.savedAt = 0;
@@ -8260,7 +8266,7 @@ function setsRender() {
   $("set-blank").disabled ||= !sel;
   $("set-unblank").disabled ||= !sel || sel.kind !== "blank";
   $("set-newrow").disabled ||= !sel || sel.kind !== "pad";
-  $("set-add").disabled = setEd.locked;
+  $("set-add").disabled = $("set-add-action").disabled = setEd.locked;
   setsInspector();
 }
 
@@ -8311,7 +8317,8 @@ function setsSlotLabel(r, a) { return `row ${r + 1}, slot ${a + 1}`; }
 function setsPadCell(tile, i, r, a) {
   const color = SG.COLORS.includes(tile.color) ? tile.color : "blue";
   const selected = setEd.sel && setEd.sel.kind === "pad" && setEd.sel.tile === i;
-  const flags = [tile.loop && "loop", SG.pressOf(tile).hold && "hold", tile.muted && "muted", tile.vamp && "vamp",
+  const does = SG.kindOf(tile);
+  const flags = [does && (ACTION_WORDS[does] || [does])[0], tile.loop && "loop", SG.pressOf(tile).hold && "hold", tile.muted && "muted", tile.vamp && "vamp",
     (tile.trim_start || tile.trim_end != null) && "trimmed"].filter(Boolean);
   const cell = el("div", {
     className: "pad" + (selected ? " selected" : "") + (tile.file ? "" : " action"),
@@ -8684,6 +8691,13 @@ async function setsAddFiles(files) {
   setsRender();
 }
 $("set-add").onchange = (e) => { const files = [...e.target.files]; e.target.value = ""; if (files.length) setsAddFiles(files); };
+$("set-add-action").onclick = () => {
+  if (!setsDo({ op: "add", action: "fade" }, "add an action pad")) return;
+  const i = theSet().tiles.length - 1;
+  setsSelect({ kind: "pad", tile: i }, SG.find(SG.gridOf(theSet()), i));
+  $("pad-action-kind").focus();
+  announce("Added an action pad. Choose what it does and its targets.");
+};
 $("pad-replace").onchange = async (e) => {
   const f = e.target.files[0];
   e.target.value = "";
@@ -8794,7 +8808,7 @@ $("set-conflict-keep").onclick = () => { $("set-conflict").hidden = true; $("set
 // --- the inspector -----------------------------------------------------------------------
 
 const PAD_KNOWN = new Set(["file", "title", "emoji", "color", "mode", "hold", "pausable", "one_shot",
-  "loop", "volume", "muted", "gain_db", "fade_in", "fade_out", "trim_start", "trim_end", "vamp", "markers", "hosted_id"]);
+  "loop", "volume", "muted", "gain_db", "fade_in", "fade_out", "trim_start", "trim_end", "vamp", "markers", "action", "hosted_id"]);
 
 function setsInspector() {
   const sel = setEd.sel;
@@ -8829,15 +8843,16 @@ function setsInspector() {
     c.setAttribute("aria-checked", on ? "true" : "false");
     c.tabIndex = on ? 0 : -1;
   }
-  const targets = SG.targetNames(t, theSet().tiles, setEd.links);
-  $("pad-targets").textContent = targets.length ? `Its action is on ${targets.join(", ")}.` : "";
-  const kept = Object.keys(t).filter((k) => !PAD_KNOWN.has(k));
+  const does = SG.kindOf(t);
+  const kept = Object.keys(t).filter((k) => !PAD_KNOWN.has(k) || (k === "action" && t.action && !does));
   $("pad-kept").textContent = kept.length ? `Also has ${kept.join(", ")}: kept as they are (edit them in LeadStinger).` : "";
   $("pad-play").textContent = setsAud.tile === i && setsAud.node ? "Stop" : "Play";
   $("pad-play").disabled = !t.file;
   for (const n of $("pad-form").querySelectorAll("input, button.pad-move, button.pad-edit, #pad-remove")) {
     if (n.id !== "pad-play") n.disabled = setEd.locked;
   }
+  $("pad-form").classList.toggle("no-audio", !!does && !t.file);
+  setsActionFields(t);
   setsWave(t);
 }
 
@@ -8968,6 +8983,192 @@ function setsMarkerHandles(t, dur) {
   });
 }
 
+// What an action pad does to its targets: [on the pad, in the menu, the help under its targets].
+const ACTION_WORDS = {
+  play: ["group", "Play (a group)", "A press plays each target, after its seconds."],
+  fade: ["fade", "Fade out", "A press fades out the targets that are playing, then stops them."],
+  stop: ["stop", "Stop", "A press stops the targets that are playing, with their own stop fade."],
+  pause: ["pause", "Pause", "A press pauses the targets that are playing."],
+  play_on: ["play on", "Play on (a vamp)", "A press lets the targets that are vamping play on."],
+};
+
+function setsActionFields(t) {
+  const does = SG.kindOf(t);
+  $("pad-action").hidden = does ? false : !!(t.file || t.action);
+  $("pad-action-add").hidden = !!does;
+  $("pad-action-form").hidden = !does;
+  if (!does) return;
+  const kind = $("pad-action-kind");
+  const kinds = SG.ACTION_KINDS.includes(does) ? SG.ACTION_KINDS : [...SG.ACTION_KINDS, does];
+  kind.replaceChildren(...kinds.map((k) => el("option", { value: k, text: (ACTION_WORDS[k] || [k, k])[1] })));
+  kind.value = does;
+  kind.disabled = setEd.locked;
+  $("pad-action-over").hidden = does !== "fade";
+  if (document.activeElement !== $("pad-action-fade")) $("pad-action-fade").value = t.action.fade ?? 0;
+  $("pad-action-help").textContent = (ACTION_WORDS[does] || [])[2] || "";
+  setsTargetList(t);
+  const own = { id: "", name: "This set" };
+  const from = $("pad-target-set"), was = from.value;
+  const sets = [own, ...setEd.list.filter((s) => s.id !== setEd.id)];
+  from.replaceChildren(...sets.map((s) => el("option", { value: s.id, text: s.name })));
+  from.value = sets.some((s) => s.id === was) ? was : "";
+  from.disabled = setEd.locked;
+  setsTargetPads();
+}
+
+/** A row per target: its name, a group's seconds, earlier, later, remove. */
+function setsTargetList(t) {
+  const names = SG.targetNames(t, theSet().tiles, setEd.links);
+  const list = $("pad-target-list");
+  const tileNow = () => theSet().tiles[setEd.sel.tile];
+  setsFillList(list, names.length, (k) => {
+    const li = el("li");
+    const offset = el("input", { type: "number", min: "0", max: "3600", step: "0.1", title: "Seconds after the press that this target plays" });
+    const up = el("button", { className: "btn ghost", title: "Earlier in the list", text: "↑" });
+    const down = el("button", { className: "btn ghost", title: "Later in the list", text: "↓" });
+    const remove = el("button", { className: "btn ghost", title: "Take this target off", text: "×" });
+    for (const n of [offset, up, down, remove]) n.dataset.action = "sets.edit";
+    offset.onchange = () => {
+      const value = offset.value.trim();
+      if (+value !== (tileNow().action.targets[k].offset || 0) || value === "") setsTarget({ do: "set", target: k, offset: value || 0 }, "seconds of a target");
+      setsTargetList(tileNow());
+    };
+    const move = (button, step) => () => {
+      if (!setsTarget({ do: "move", target: k, at: k + step }, "order of the targets")) return;
+      const at = [...li.children].indexOf(button), row = list.children[k + step].children;
+      (row[at].disabled ? row[at === 2 ? 3 : 2] : row[at]).focus();
+      announce(`Target ${k + 1} is now target ${k + 1 + step}.`);
+    };
+    up.onclick = move(up, -1);
+    down.onclick = move(down, 1);
+    remove.onclick = () => {
+      const name = SG.targetNames(tileNow(), theSet().tiles, setEd.links)[k];
+      if (!setsTarget({ do: "remove", target: k }, "target off")) return;
+      const row = list.children[Math.min(k, list.children.length - 1)];
+      (row ? row.lastElementChild : $("pad-target-set")).focus();
+      announce(`Took ${name} off. Undo brings it back.`);
+    };
+    li.append(el("span"), offset, up, down, remove);
+    return li;
+  });
+  const group = SG.kindOf(t) === "play";
+  list.classList.toggle("group", group);
+  names.forEach((name, k) => {
+    const [text, offset, up, down, remove] = list.children[k].children;
+    text.textContent = name[0].toUpperCase() + name.slice(1);
+    offset.hidden = !group;
+    offset.value = (t.action.targets[k] && t.action.targets[k].offset) || 0;
+    offset.setAttribute("aria-label", `Seconds before ${name} plays`);
+    up.setAttribute("aria-label", `Move ${name} earlier`);
+    down.setAttribute("aria-label", `Move ${name} later`);
+    remove.setAttribute("aria-label", `Take off ${name}`);
+    offset.disabled = remove.disabled = setEd.locked;
+    up.disabled = setEd.locked || k === 0;
+    down.disabled = setEd.locked || k === names.length - 1;
+  });
+  $("pad-target-none").hidden = names.length > 0;
+}
+
+/** One target operation on the selected pad. */
+function setsTarget(op, words) {
+  const i = setEd.sel.tile;
+  return setsDo({ op: "target", tile: i, ...op }, `${words}: “${padName(theSet().tiles[i], i)}”`);
+}
+
+/** The pads that can be added from the chosen set: the ones with a clip, as LeadStinger
+ *  offers them, without this pad and those that are targets already. */
+async function setsTargetPads() {
+  const from = $("pad-target-set"), pads = $("pad-target-pad"), add = $("pad-target-add");
+  const sid = from.value, i = setEd.sel.tile, t = theSet().tiles[i];
+  const still = () => setEd.sel && setEd.sel.tile === i && theSet().tiles[i] === t && from.value === sid;
+  let tiles = theSet().tiles;
+  if (sid) {
+    if (!setEd.others.has(sid)) {
+      pads.replaceChildren(el("option", { value: "", text: "Loading…" }));
+      pads.disabled = add.disabled = true;
+      try {
+        const got = await getJSON(`/api/sets/${encodeURIComponent(sid)}`);
+        setEd.others.set(sid, { revision: got.revision, name: got.name, tiles: got.manifest.sets[0].tiles || [] });
+      } catch (err) {
+        if (!still()) return;
+        pads.replaceChildren(el("option", { value: "", text: "Couldn't be read" }));
+        setsError(`Couldn't read that set: ${err.message}`);
+        return;
+      }
+      if (!still()) return;
+    }
+    tiles = setEd.others.get(sid).tiles;
+  }
+  const targets = (Array.isArray(t.action.targets) ? t.action.targets : []).filter((x) => x && typeof x === "object");
+  const has = (pad) => targets.some((x) => {
+    if (!sid) return (x.set ?? 0) === 0 && (x.tile ?? null) === pad;
+    const id = pad === null ? null : tiles[pad].hosted_id;
+    return (x.set ?? 0) !== 0 && x.hosted_set === sid && (pad === null || id != null) && (x.hosted_tile ?? null) === id;
+  });
+  const options = has(null) ? [] : [el("option", { value: "all", text: "Every pad" })];
+  tiles.forEach((x, k) => {
+    if (x.file && !(!sid && k === i) && !has(k)) options.push(el("option", { value: k, text: `${k + 1}. ${padName(x, k)}` }));
+  });
+  const was = pads.value;
+  pads.replaceChildren(...(options.length ? options : [el("option", { value: "", text: "No more pads" })]));
+  if (options.some((o) => o.value === was)) pads.value = was;
+  else if (options.length > 1 && options[0].value === "all") pads.value = options[1].value;  // a pad, not all of them by accident
+  pads.disabled = add.disabled = setEd.locked || !options.length;
+}
+$("pad-target-set").onchange = setsTargetPads;
+
+$("pad-target-add").onclick = async () => {
+  const i = setEd.sel.tile, t = theSet().tiles[i];
+  const sid = $("pad-target-set").value, pad = $("pad-target-pad").value;
+  if (pad === "") return;
+  const whole = pad === "all";
+  let to = whole ? {} : { tile: +pad };
+  if (sid) {
+    const other = setEd.others.get(sid);
+    to = { hosted_set: sid };
+    if (!whole) {
+      // The link names the pad by an id, which the server gives it now if it has none.
+      $("pad-target-add").disabled = true;
+      let given;
+      try {
+        given = await postJSON(`/api/sets/${encodeURIComponent(sid)}/tiles/${pad}/id?base_revision=${other.revision}`, {});
+      } catch (err) {
+        setEd.others.delete(sid);  // it may have changed: read it again
+        setsError(`Couldn't add that pad: ${err.message}`);
+        if (setEd.sel && setEd.sel.kind === "pad") setsInspector();
+        return;
+      }
+      to.hosted_tile = other.tiles[pad].hosted_id = given.hosted_id;
+      if (!setEd.sel || setEd.sel.tile !== i || theSet().tiles[i] !== t) return;  // moved on meanwhile
+    }
+    const id = to.hosted_tile ?? null;
+    setEd.links = setEd.links.filter((l) => l.hosted_set !== sid || l.hosted_tile !== id);
+    setEd.links.push({ hosted_set: sid, hosted_tile: id, state: "ok", set_name: other.name,
+      tile: whole ? null : +pad, title: whole ? null : other.tiles[pad].title });
+  }
+  if (!setsTarget({ do: "add", to }, "target on")) { setsInspector(); return; }
+  const names = SG.targetNames(theSet().tiles[i], theSet().tiles, setEd.links);
+  $("pad-target-add").focus();
+  announce(`Added ${names[names.length - 1]}.`);
+};
+
+function setsAction(op, words) {
+  const i = setEd.sel.tile;
+  return setsDo({ op: "action", tile: i, ...op }, `${words} “${padName(theSet().tiles[i], i)}”`);
+}
+$("pad-action-add").onclick = () => { if (setsAction({ do: "set", kind: "fade" }, "action on")) $("pad-action-kind").focus(); };
+$("pad-action-off").onclick = () => {
+  if (!setsAction({ do: "remove" }, "action off")) return;
+  ($("pad-action").hidden ? $("pad-title") : $("pad-action-add")).focus();
+  announce("Took the action off. Undo brings it back.");
+};
+$("pad-action-kind").onchange = () => setsAction({ do: "set", kind: $("pad-action-kind").value }, "what it does:");
+$("pad-action-fade").onchange = () => {
+  const now = () => theSet().tiles[setEd.sel.tile].action.fade ?? 0;
+  if (+$("pad-action-fade").value !== now() || $("pad-action-fade").value === "") setsAction({ do: "set", fade: $("pad-action-fade").value }, "fade of");
+  $("pad-action-fade").value = now();  // what it is now, also when that was refused
+};
+
 function setsOutputs() {
   $("pad-volume-out").textContent = `${Math.round($("pad-volume").value * 100)}%`;
   const g = +$("pad-gain").value;
@@ -9034,7 +9235,7 @@ for (const n of $("pad-form").querySelectorAll("input[data-field]")) {
 async function setsWave(tile) {
   const canvas = $("pad-wave-canvas");
   const box = $("pad-wave");
-  if (!tile || !tile.file) { box.hidden = !tile; return; }
+  if (!tile || !tile.file) { box.hidden = true; $("pad-time").textContent = ""; return; }
   box.hidden = false;
   if (box.dataset.file !== tile.file) { box.dataset.file = tile.file; delete box.dataset.duration; }  // not the last clip's
   const ctx = canvas.getContext("2d");

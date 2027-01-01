@@ -22,6 +22,7 @@ from __future__ import annotations
 import copy
 import json
 import math
+import re
 from typing import Any
 
 # LeadStinger's tile colours (its TileColor, in the order it hands them to new tiles; gray
@@ -34,6 +35,11 @@ GAIN_DB_MAX = 24.0
 FADE_MAX = 10.0
 EMOJI_MAX_CHARS = 24
 VAMP_MIN = 0.05       # seconds: LeadStinger drops a shorter vamp when it reads the set
+# What an action pad does to its targets (LeadStinger's ActionKind; play is a group).
+ACTION_KINDS = ("play", "fade", "stop", "pause", "play_on")
+ACTION_FADE = 3.0     # seconds a new action fades over, LeadStinger's default
+ACTION_FADE_MAX = 60.0
+OFFSET_MAX = 3600.0   # seconds after the trigger that a group plays a target
 
 # The tile fields the editor changes, and what each takes. Each is written the way
 # LeadStinger writes it: a field at its default is left out.
@@ -414,6 +420,111 @@ def _marker(tile: dict, op: dict) -> None:
         tile.pop("markers", None)
 
 
+def _action_kind(value: Any) -> str:
+    if value not in ACTION_KINDS:
+        raise EditError(f"an action is one of {', '.join(ACTION_KINDS)}, not {value!r}")
+    return value
+
+
+def _new_action(kind: Any) -> dict:
+    return {"kind": _action_kind(kind), "fade": ACTION_FADE, "targets": []}
+
+
+def _action_of(tile: dict) -> dict | None:
+    """The tile's action, or None; one that can't be read is refused."""
+    action = tile.get("action")
+    if action is not None and not isinstance(action, dict):
+        raise EditError("the tile's action can't be read, so it can't be edited here")
+    return action
+
+
+def _action(tile: dict, op: dict) -> None:
+    """Change what an action pad does (``kind``, ``fade``), make a pad without a clip one,
+    or take its action off. LeadStinger takes no action on a tile that plays audio."""
+    action, do = _action_of(tile), op.get("do")
+    if do == "remove":
+        if action is None:
+            raise EditError("the tile has no action")
+        del tile["action"]
+        return
+    if do != "set":
+        raise EditError(f"an action is set or removed, not {do!r}")
+    kind, fade = op.get("kind"), op.get("fade")
+    if kind is None and fade is None:
+        raise EditError("an action is changed by its kind or its fade")
+    if action is None:
+        if tile.get("file"):
+            raise EditError("the tile plays a clip: an action goes on a pad without one")
+        action = _new_action("fade")
+    action = dict(action)
+    if kind is not None:
+        action["kind"] = _action_kind(kind)
+    if fade is not None:
+        action["fade"] = _num(fade, 0, ACTION_FADE_MAX, "fade")
+    tile["action"] = action
+
+
+_SET_ID = re.compile(r"[0-9a-f]{16}")
+
+
+def _target_to(the_set: dict, to: Any) -> dict:
+    """The target ``to`` names, as the manifest keeps it: ``{"tile": i}`` in this set, ``{}``
+    every tile of it, ``{"hosted_set": id, "hosted_tile": id}`` a tile of another hosted set
+    (a link, the web app's ``setlinks.py``), without ``hosted_tile`` every tile of that."""
+    if not isinstance(to, dict):
+        raise EditError(f"a target is an object naming a tile or a set, not {to!r}")
+    sid, tile = to.get("hosted_set"), to.get("tile")
+    if sid is None:
+        return {"set": 0} if tile is None else {"set": 0, "tile": _tile(the_set, tile)}
+    if not isinstance(sid, str) or not _SET_ID.fullmatch(sid):
+        raise EditError(f"hosted_set must be a hosted set's id (16 hex characters), not {sid!r}")
+    if tile is not None:
+        raise EditError("a tile of another set is named by its hosted_id, not its place")
+    there = to.get("hosted_tile")
+    if there is None:
+        return {"set": 1, "hosted_set": sid}
+    if not isinstance(there, str) or not there:
+        raise EditError(f"hosted_tile must be a tile's hosted_id, not {there!r}")
+    return {"set": 1, "hosted_set": sid, "hosted_tile": there}
+
+
+def _set_offset(target: dict, value: Any) -> None:
+    offset = _num(value, 0, OFFSET_MAX, "offset")
+    if offset:
+        target["offset"] = offset
+    else:
+        target.pop("offset", None)
+
+
+def _target(the_set: dict, tile: dict, op: dict) -> None:
+    """Add, change, move or remove one of the targets of the tile's action."""
+    action = _action_of(tile)
+    if action is None:
+        raise EditError("the tile has no action to give targets")
+    targets, do = _listed(action, "targets", "target"), op.get("do")
+    if do == "add":
+        target = _target_to(the_set, op.get("to"))
+        if op.get("offset") is not None:
+            _set_offset(target, op["offset"])
+        targets.append(target)
+    elif do in ("set", "move", "remove"):
+        n = _nth(targets, op.get("target"), "target")
+        target = dict(targets.pop(n))
+        if do == "set":
+            if op.get("offset") is None:
+                raise EditError("a target is changed by its offset")
+            _set_offset(target, op["offset"])
+            targets.insert(n, target)
+        elif do == "move":
+            at = _index(op.get("at"), "at")
+            if at > len(targets):
+                raise EditError(f"there is no place {at} (the tile has {len(targets) + 1} targets)")
+            targets.insert(at, target)
+    else:
+        raise EditError(f"a target is added, set, moved or removed, not {do!r}")
+    tile["action"] = {**action, "targets": targets}
+
+
 def apply(manifest: dict, op: dict) -> dict:
     """``manifest`` with one operation applied (a new copy; the input is left as it is).
 
@@ -427,7 +538,16 @@ def apply(manifest: dict, op: dict) -> dict:
       {"op": "marker", "tile": i, "do": "add", "at": seconds, "name": n}   (name optional)
       {"op": "marker", "tile": i, "do": "set", "marker": k, "at": seconds, "name": n}  (either)
       {"op": "marker", "tile": i, "do": "remove", "marker": k}
+      {"op": "action", "tile": i, "do": "set", "kind": k, "fade": seconds}   (either; k one of
+                                               ACTION_KINDS; a tile without a clip only)
+      {"op": "action", "tile": i, "do": "remove"}
+      {"op": "target", "tile": i, "do": "add", "to": t, "offset": seconds}   t as for
+                                               :func:`_target_to`; offset (a group's) optional
+      {"op": "target", "tile": i, "do": "set", "target": k, "offset": seconds}
+      {"op": "target", "tile": i, "do": "move", "target": k, "at": place}
+      {"op": "target", "tile": i, "do": "remove", "target": k}
       {"op": "add", "file": "media/…", "title": t}       a new tile at the end
+      {"op": "add", "action": k, "title": t}             a new action tile at the end
       {"op": "file", "tile": i, "file": "media/…"}       a tile's new clip
       {"op": "name", "value": name}
     """
@@ -463,13 +583,20 @@ def apply(manifest: dict, op: dict) -> dict:
         set_field(s["tiles"][_tile(s, op.get("tile"))], op.get("field"), op.get("value"))
     elif kind == "marker":
         _marker(s["tiles"][_tile(s, op.get("tile"))], op)
+    elif kind == "action":
+        _action(s["tiles"][_tile(s, op.get("tile"))], op)
+    elif kind == "target":
+        _target(s, s["tiles"][_tile(s, op.get("tile"))], op)
     elif kind == "add":
         n = len(s["tiles"])
-        tile = {"file": _media(op.get("file"))}
+        acts = op.get("action") is not None
+        tile = ({"file": "", "action": _new_action(op["action"])} if acts
+                else {"file": _media(op.get("file"))})
         title = str(op.get("title") or "").strip()
         if title:
             tile["title"] = title[:200]
-        tile["color"] = COLORS[n % (len(COLORS) - 1)]  # TileColor::nth
+        # As LeadStinger colours a new one: an action tile indigo, others TileColor::nth.
+        tile["color"] = "indigo" if acts else COLORS[n % (len(COLORS) - 1)]
         grid = grid_of(s)
         s["tiles"].append(tile)
         put(grid, {"kind": "append"}, [n], _columns(s))
@@ -528,11 +655,36 @@ set TILE FIELD=VALUE      FIELD one of title, emoji, color, trim_start, trim_end
 marker TILE add SECONDS [NAME]    a named point to jump to, in seconds into the clip
 marker TILE set N at=SECONDS      move marker N (they are in time order), or name=NAME
 marker TILE remove N
+action TILE kind=KIND     what an action pad does: play (a group), fade, stop, pause or
+                          play_on; a pad without a clip becomes one
+action TILE fade=SECONDS  how long a fade takes (0-60)
+action TILE off           take the action off
+target TILE add WHO [OFFSET]      act on WHO: a pad of this set by its number, or all (every
+                          pad of this set), SET_ID:PAD or SET_ID (a pad, or every pad, of
+                          another hosted set); OFFSET: seconds after the trigger (a group)
+target TILE set N offset=SECONDS
+target TILE move N PLACE
+target TILE remove N
 add media/SHA.EXT [TITLE] a new tile at the end (sets.add-media first)
+add action KIND [TITLE]   a new action pad at the end
 file TILE media/SHA.EXT   the tile's new clip
 name NAME                 rename the set
-Tiles, rows, slots and markers count from 0; places are for the grid with the moved tile taken out.
+Tiles, rows, slots, markers and targets count from 0; places are for the grid with the moved tile taken out.
 A JSON object ({"op": "move", ...}) is taken as it is."""
+
+
+def _parse_target(text: str, who: str) -> dict:
+    """WHO a target names (:data:`OP_HELP`). A pad of another set comes back by its place,
+    ``{"hosted_set": id, "tile": i}``: sets.edit asks the server for its id."""
+    if who == "all":
+        return {}
+    sid, _, pad = who.lower().partition(":")
+    if _SET_ID.fullmatch(sid) and (pad.isdecimal() or ":" not in who):
+        return {"hosted_set": sid, **({"tile": int(pad)} if pad else {})}
+    if who.isdecimal():
+        return {"tile": int(who)}
+    raise EditError(f"{text!r}: a target is a pad's number, all, SET_ID or SET_ID:PAD, "
+                    f"not {who!r}")
 
 
 def parse_op(text: str) -> dict:
@@ -589,6 +741,26 @@ def parse_op(text: str) -> dict:
         if args[1] == "set" and last and last[0].split("=", 1)[0] in ("at", "name") and "=" in last[0]:
             key, value = last[0].split("=", 1)
             return {**op, "marker": num(args[2]), key: value}
+    if verb == "action" and len(args) == 2:
+        if args[1] == "off":
+            return {"op": "action", "tile": num(args[0]), "do": "remove"}
+        key, eq, value = args[1].partition("=")
+        if eq and key in ("kind", "fade"):
+            return {"op": "action", "tile": num(args[0]), "do": "set", key: value}
+    if verb == "target" and 3 <= len(args) <= 4:
+        op = {"op": "target", "tile": num(args[0]), "do": args[1]}
+        if args[1] == "add":
+            return {**op, "to": _parse_target(text, args[2]),
+                    **({"offset": args[3]} if len(args) == 4 else {})}
+        if args[1] == "set" and len(args) == 4 and args[3].startswith("offset="):
+            return {**op, "target": num(args[2]), "offset": args[3].split("=", 1)[1]}
+        if args[1] == "move" and len(args) == 4:
+            return {**op, "target": num(args[2]), "at": num(args[3])}
+        if args[1] == "remove" and len(args) == 3:
+            return {**op, "target": num(args[2])}
+    if verb == "add" and len(args) >= 2 and args[0] == "action":
+        parts = rest.split(None, 2)
+        return {"op": "add", "action": parts[1], "title": parts[2] if len(parts) > 2 else ""}
     if verb == "add" and args:
         parts = rest.split(None, 1)
         return {"op": "add", "file": parts[0], "title": parts[1] if len(parts) > 1 else ""}

@@ -928,13 +928,17 @@ COMMANDS: tuple[Command, ...] = (
             destructive=True, ui="Set editor ▸ Save"),
     Command("sets.edit", "Change a hosted set as the web editor does: arrange its pads "
             "(move, blank, unblank, remove), set a pad's title, emoji, colour, trim, volume, "
-            "gain, fades, loop, press options, vamp and markers, add a pad or give one a new "
+            "gain, fades, loop, press options, vamp and markers, what an action pad does and "
+            "its targets (also pads of other hosted sets), add a pad or give one a new "
             "clip, rename it. Reads the set, applies each --op in order and writes the whole manifest "
             "back (409 when it changed since). Every field it doesn't change is kept. "
             "Operations: move TILE slot|gap ROW:SLOT, move TILE row ROW, blank ROW:SLOT, "
             "unblank ROW:SLOT, remove TILE, set TILE FIELD=VALUE, marker TILE add SECONDS [NAME], "
             "marker TILE set N at=SECONDS|name=NAME, marker TILE remove N, "
-            "add media/SHA.EXT [TITLE], file TILE media/SHA.EXT, name NAME (from 0; docs/MANUAL.md, Sets).", None, None,
+            "action TILE kind=play|fade|stop|pause|play_on, action TILE fade=SECONDS, "
+            "action TILE off, target TILE add PAD|all|SET_ID:PAD|SET_ID [OFFSET], "
+            "target TILE set N offset=SECONDS, target TILE move N PLACE, target TILE remove N, "
+            "add media/SHA.EXT [TITLE], add action KIND [TITLE], file TILE media/SHA.EXT, name NAME (from 0; docs/MANUAL.md, Sets).", None, None,
             params=(Param("set_id", "str", "Set id.", main=True, required=True),
                     Param("op", "list[str]", "One operation (repeat for more, applied in "
                           "order), e.g. 'move 3 slot 0:1' or 'set 2 trim_start=0.5'.",
@@ -979,6 +983,16 @@ COMMANDS: tuple[Command, ...] = (
                     Param("base_revision", "int", "Refuse (409) unless the set is at this "
                           "revision.")),
             destructive=True, ui="—"),
+    Command("sets.tile-id", "Show the id an action in another hosted set names a tile by "
+            "(hosted_id), giving the tile one if it has none. sets.edit's target SET_ID:PAD "
+            "does this itself. The set's revision doesn't change.", "POST",
+            "/api/sets/{set_id}/tiles/{tile}/id",
+            params=(Param("set_id", "str", "Set id.", where=PATH, main=True, required=True),
+                    Param("tile", "int", "The tile's place in the set, from 0.", where=PATH,
+                          main=True, required=True),
+                    Param("base_revision", "int", "Refuse (409) unless the set is at this "
+                          "revision.")),
+            ui="Set editor ▸ Action ▸ Add target (a pad of another set)"),
     Command("sets.rename", "Rename a hosted set (a taken name gets a number).", "POST",
             "/api/sets/{set_id}/rename",
             params=(Param("set_id", "str", "Set id.", where=PATH, main=True, required=True),

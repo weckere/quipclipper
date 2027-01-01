@@ -31,6 +31,9 @@
   const FADE_MAX = 10;
   const EMOJI_MAX_CHARS = 24;
   const VAMP_MIN = 0.05;  // seconds: LeadStinger drops a shorter vamp when it reads the set
+  // What an action pad does to its targets (LeadStinger's ActionKind, in its menu's order).
+  const ACTION_KINDS = ["play", "fade", "stop", "pause", "play_on"];
+  const ACTION_FADE = 3, ACTION_FADE_MAX = 60, OFFSET_MAX = 3600;  // seconds
   const FIELDS = ["title", "emoji", "color", "trim_start", "trim_end", "volume", "muted",
     "gain_db", "fade_in", "fade_out", "loop", "hold", "pausable", "one_shot", "vamp"];
 
@@ -366,6 +369,89 @@
     if (markers.length) tile.markers = markers; else delete tile.markers;
   }
 
+  const isObject = (v) => !!v && typeof v === "object" && !Array.isArray(v);
+
+  function actionKind(value) {
+    if (!ACTION_KINDS.includes(value)) throw new EditError(`an action is one of ${ACTION_KINDS.join(", ")}, not ${JSON.stringify(value)}`);
+    return value;
+  }
+
+  const newAction = (kind) => ({ kind: actionKind(kind), fade: ACTION_FADE, targets: [] });
+
+  /** The tile's action, or null; one that can't be read is refused. */
+  function actionOf(tile) {
+    const action = tile.action ?? null;
+    if (action !== null && !isObject(action)) throw new EditError("the tile's action can't be read, so it can't be edited here");
+    return action;
+  }
+
+  /** Change what an action pad does (kind, fade), make a pad without a clip one, or take its
+   *  action off. LeadStinger takes no action on a tile that plays audio. */
+  function editAction(tile, op) {
+    let action = actionOf(tile);
+    if (op.do === "remove") {
+      if (!action) throw new EditError("the tile has no action");
+      delete tile.action;
+      return;
+    }
+    if (op.do !== "set") throw new EditError(`an action is set or removed, not ${JSON.stringify(op.do)}`);
+    if (op.kind == null && op.fade == null) throw new EditError("an action is changed by its kind or its fade");
+    if (!action) {
+      if (tile.file) throw new EditError("the tile plays a clip: an action goes on a pad without one");
+      action = newAction("fade");
+    }
+    action = { ...action };
+    if (op.kind != null) action.kind = actionKind(op.kind);
+    if (op.fade != null) action.fade = num(op.fade, 0, ACTION_FADE_MAX, "fade");
+    tile.action = action;
+  }
+
+  /** The target `to` names, as the manifest keeps it: {tile} in this set, {} every tile of
+   *  it, {hosted_set, hosted_tile} a tile of another hosted set (a link, setlinks.py), without
+   *  hosted_tile every tile of that. */
+  function targetTo(set, to) {
+    if (!isObject(to)) throw new EditError(`a target is an object naming a tile or a set, not ${JSON.stringify(to)}`);
+    const sid = to.hosted_set ?? null, tile = to.tile ?? null, there = to.hosted_tile ?? null;
+    if (sid === null) return tile === null ? { set: 0 } : { set: 0, tile: tileIndex(set, tile) };
+    if (typeof sid !== "string" || !/^[0-9a-f]{16}$/.test(sid)) {
+      throw new EditError(`hosted_set must be a hosted set's id (16 hex characters), not ${JSON.stringify(sid)}`);
+    }
+    if (tile !== null) throw new EditError("a tile of another set is named by its hosted_id, not its place");
+    if (there === null) return { set: 1, hosted_set: sid };
+    if (typeof there !== "string" || !there) throw new EditError(`hosted_tile must be a tile's hosted_id, not ${JSON.stringify(there)}`);
+    return { set: 1, hosted_set: sid, hosted_tile: there };
+  }
+
+  function setOffset(target, value) {
+    const offset = num(value, 0, OFFSET_MAX, "offset");
+    if (offset) target.offset = offset; else delete target.offset;
+  }
+
+  /** Add, change, move or remove one of the targets of the tile's action. */
+  function editTarget(set, tile, op) {
+    const action = actionOf(tile);
+    if (!action) throw new EditError("the tile has no action to give targets");
+    const targets = listed(action, "targets", "target");
+    if (op.do === "add") {
+      const target = targetTo(set, op.to);
+      if (op.offset != null) setOffset(target, op.offset);
+      targets.push(target);
+    } else if (["set", "move", "remove"].includes(op.do)) {
+      const n = nth(targets, op.target, "target");
+      const target = { ...targets.splice(n, 1)[0] };
+      if (op.do === "set") {
+        if (op.offset == null) throw new EditError("a target is changed by its offset");
+        setOffset(target, op.offset);
+        targets.splice(n, 0, target);
+      } else if (op.do === "move") {
+        const at = index(op.at, "at");
+        if (at > targets.length) throw new EditError(`there is no place ${at} (the tile has ${targets.length + 1} targets)`);
+        targets.splice(at, 0, target);
+      }
+    } else throw new EditError(`a target is added, set, moved or removed, not ${JSON.stringify(op.do)}`);
+    tile.action = { ...action, targets };
+  }
+
   const clone = (v) => JSON.parse(JSON.stringify(v));
 
   function index(v, name) {
@@ -390,7 +476,8 @@
   }
 
   /** `manifest` with one operation applied (a new copy). The operations are the CLI's
-   *  (setedit.py apply): move, blank, unblank, remove, set, marker, add, file, name. */
+   *  (setedit.py apply): move, blank, unblank, remove, set, marker, action, target,
+   *  add, file, name. */
   function apply(manifest, op) {
     const m = clone(manifest);
     const s = setOf(m);
@@ -435,12 +522,20 @@
       case "marker":
         editMarker(s.tiles[tileIndex(s, op.tile)], op);
         break;
+      case "action":
+        editAction(s.tiles[tileIndex(s, op.tile)], op);
+        break;
+      case "target":
+        editTarget(s, s.tiles[tileIndex(s, op.tile)], op);
+        break;
       case "add": {
         const n = s.tiles.length;
-        const tile = { file: media(op.file) };
+        const acts = op.action != null;
+        const tile = acts ? { file: "", action: newAction(op.action) } : { file: media(op.file) };
         const title = String(op.title || "").trim();
         if (title) tile.title = title.slice(0, 200);
-        tile.color = COLORS[n % (COLORS.length - 1)];
+        // As LeadStinger colours a new one: an action tile indigo, others TileColor::nth.
+        tile.color = acts ? "indigo" : COLORS[n % (COLORS.length - 1)];
         const grid = gridOf(s);
         s.tiles.push(tile);
         put(grid, { kind: "append" }, [n], columnsOf(s));
@@ -572,6 +667,16 @@
     return loop && at >= loop[1] ? loop[0] + ((at - loop[1]) % (loop[1] - loop[0])) : at;
   }
 
+  /** What a tile's action does, as LeadStinger reads it: one of ACTION_KINDS (play_on also
+   *  under its old names), fade when it says nothing; a word LeadStinger of this age doesn't
+   *  have comes back as it is. null: no action (or one that can't be read). */
+  function kindOf(tile) {
+    if (!isObject(tile.action)) return null;
+    const { kind } = tile.action;
+    if (["release", "playon", "play-on"].includes(kind)) return "play_on";
+    return kind ? String(kind) : "fade";
+  }
+
   /** What an action tile acts on, one phrase per target, for the inspector. `links` is
    *  the server's report of the targets in other hosted sets (GET /api/sets/{id}). */
   function targetNames(tile, tiles, links) {
@@ -595,10 +700,10 @@
   }
 
   const api = {
-    COLORS, COLOR_FILL, FIELDS, DEFAULT_COLUMNS, GAIN_DB_MAX, FADE_MAX, VAMP_MIN, EditError,
+    COLORS, COLOR_FILL, FIELDS, DEFAULT_COLUMNS, GAIN_DB_MAX, FADE_MAX, VAMP_MIN, ACTION_KINDS, EditError,
     derive, put, find, take, gridOf, columnsOf, arrange, apply, pressOf, rowMove,
     placeAfterTake, dropAt, staysPut, titleSize, trimOf, vampOf, playPos,
-    targetNames,
+    targetNames, kindOf,
   };
   if (typeof module !== "undefined" && module.exports) module.exports = api;
   else root.SetGrid = api;

@@ -1156,7 +1156,10 @@ in `state_dir/sets/<id>/`, so the folder is itself a pack LeadStinger can read:
   it pushes a set back; they are put back on tiles with the same clip and title (its own rule
   for matching a pulled set), or a clip only one tile has. A target whose set or tile is gone
   stays, reported as gone: deleting a set changes no other set and makes no one's revision
-  stale. The links are also what `lsset?linked=true` follows to write the sets back into one
+  stale. A pad picked as a target in the set editor is given its id then (`POST
+  …/tiles/{tile}/id`, D-202), also without a new revision: the id is nothing a person set, so
+  no LeadStinger or open editor should be refused over it, and a write from a copy without it
+  gets it back as above. The `ETag` does change, or a browser would keep the copy without it. The links are also what `lsset?linked=true` follows to write the sets back into one
   file, so uploaded files need no group of their own on the server.
 - *A revision, not a lock.* Every manifest change adds 1; a writer names the revision it
   read (`base_revision`) and a stale one is a `409` carrying the current revision. Whole-set
@@ -1187,7 +1190,7 @@ way LeadStinger arranges its own board, without a model of a tile:
   both on the same seeded edits and compares them, and Ctrl/⌘+arrow is LeadStinger's
   `row_move`.
 - *Operations on the manifest as read.* Each change (move, blank, unblank, remove, set a
-  field, a marker, add, a new clip, rename) is a pure function from manifest to manifest that touches
+  field, a marker, an action, a target, add, a new clip, rename) is a pure function from manifest to manifest that touches
   only its own fields, written as LeadStinger writes them (a default is left out); every
   other field goes back as it came. Two exceptions: an action tile's `targets` in its own set
   name tiles by place, so they are renumbered when tiles move; and a trim start moved into a
@@ -1199,6 +1202,13 @@ way LeadStinger arranges its own board, without a model of a tile:
   and no name twice whatever its case, since it finds a marker by name. A trim leaves markers
   alone (their times count from the file's start). The operations don't know the clip's
   length; the browser does, and refuses a time past it.
+- *An action is LeadStinger's: one a pad, with a list of targets* (D-201). `action` changes what
+  it does and `target` one place in its list, so unknown fields stay on both. Only a pad
+  without a clip takes one, because LeadStinger refuses it on a tile that plays audio, and a
+  new action pad is written as LeadStinger makes one (no clip, indigo, a 3 s fade). A target in
+  another set is named by id, never by place: the pad may have moved by the time of Save. The
+  browser and `sets.edit` ask the server for the id first; `sets.edit` only once every
+  operation is known to apply, and not in a dry run.
 - *Pads are dragged by pointer events.* The browser's own drag and drop never starts from a
   touch, so mouse, pen and finger share one path, and `setgrid.js` `dropAt` turns a point on
   the drawn board into a place (a pure function, tested under node). A mouse drags after a

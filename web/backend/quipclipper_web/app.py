@@ -5167,6 +5167,15 @@ def create_app(settings: Settings | None = None,
         return await _with_upload(request, lambda src: set_store.replace_tile_file(
             set_id, tile, src, ext=ext, base_revision=base_revision))
 
+    @app.post("/api/sets/{set_id}/tiles/{tile}/id")
+    def sets_tile_id(set_id: str, tile: int, base_revision: int | None = Query(None, ge=1)):
+        """Tile ``tile``'s (from 0) ``hosted_id``, given one if it has none, for an action in
+        another set to link to."""
+        try:
+            return set_store.tile_id(set_id, tile, base_revision)
+        except sets_mod.SetError as exc:
+            return _set_error(exc)
+
     @app.post("/api/sets/{set_id}/rename")
     def sets_rename(set_id: str, req: SetRename):
         try:

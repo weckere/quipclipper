@@ -613,3 +613,40 @@ def test_round_trip_sets_new_and_edit(served, capsys, tmp_path):
     assert code != 0
     code, out = _run(transport, ["sets.edit", sid, "-o", "set 9 title=x"], capsys)
     assert code != 0
+
+
+def test_round_trip_sets_edit_actions(served, capsys, tmp_path):
+    """M28: an action pad and its targets by CLI, one of them a pad of another hosted set."""
+    transport, _media, _clips, _video = served
+
+    def run(*args, ok=True):
+        code, out = _run(transport, [str(a) for a in args], capsys)
+        assert (code == 0) == ok, out
+        return _last_json(out) if ok else out
+    clip = tmp_path / "a.flac"
+    clip.write_bytes(b"fLaC-a")
+    bridge, cues = run("sets.new", "Bridge")["id"], run("sets.new", "Cues")["id"]
+    for sid in (bridge, cues):
+        run("sets.add-tile", sid, clip, "--title", "A")
+    edit = ["sets.edit", cues, "-o", "add action fade All out", "-o", "action 1 fade=2",
+            "-o", "target 1 add 0", "-o", f"target 1 add {bridge}:0 1.5",
+            "-o", f"target 1 add {cues}", "-o", "target 1 move 1 0"]
+    # A dry run, or a bad operation after it, gives no pad an id.
+    dry = run(*edit, "--dry-run")["manifest"]["sets"][0]["tiles"][1]["action"]
+    assert dry["targets"][0] == {"set": 1, "hosted_set": bridge, "offset": 1.5,
+                                 "hosted_tile": "(given when saved)"}
+    run(*edit, "-o", "target 1 remove 7", ok=False)
+    assert "hosted_id" not in run("sets.get", bridge)["manifest"]["sets"][0]["tiles"][0]
+    assert run(*edit)["linked_sets"] == [bridge]
+    got = run("sets.get", cues)
+    there = run("sets.get", bridge)
+    hosted = there["manifest"]["sets"][0]["tiles"][0]["hosted_id"]
+    assert there["revision"] == 2
+    assert got["manifest"]["sets"][0]["tiles"][1]["action"] == {"kind": "fade", "fade": 2, "targets": [
+        {"set": 1, "hosted_set": bridge, "hosted_tile": hosted, "offset": 1.5},
+        {"set": 0, "tile": 0}, {"set": 0}]}
+    assert [x["state"] for x in got["links"]] == ["ok"]
+    assert run("sets.tile-id", bridge, 0)["hosted_id"] == hosted
+    # A pad or a set that isn't there is refused.
+    run("sets.edit", cues, "-o", f"target 1 add {bridge}:5", ok=False)
+    run("sets.edit", cues, "-o", "target 1 add ffffffffffffffff", ok=False)

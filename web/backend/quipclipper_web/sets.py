@@ -368,10 +368,12 @@ class SetStore:
 
     @staticmethod
     def set_etag(summary: dict) -> str:
-        """The set's revision and, when its actions reach into other sets, what those links
-        are now: another set's change shows in ``links`` without a new revision here."""
-        links = summary.get("links")
-        now = "-" + _sha_of(json.dumps(links).encode())[:12] if links else ""
+        """The set's revision and what changes without a new one: what its links to other
+        sets are now, and the ids its tiles were given to be linked to (:meth:`tile_id`)."""
+        tiles = _the_set(summary["manifest"]).get("tiles", [])
+        ids = [t.get(setlinks.ID) if isinstance(t, dict) else None for t in tiles]
+        extra = [summary["links"], ids if any(ids) else []]
+        now = "-" + _sha_of(json.dumps(extra).encode())[:12] if any(extra) else ""
         return f'"{summary["id"]}-{summary["revision"]}{now}"'
 
     def summary(self, set_id: str) -> dict:
@@ -881,6 +883,24 @@ class SetStore:
             self._write(d, meta, manifest)
             self._prune_media(d, manifest)
             return {**self.summary(set_id), "tile": index, "file": tiles[index]["file"]}
+
+    def tile_id(self, set_id: str, index: int, base_revision: int | None = None) -> dict:
+        """The ``hosted_id`` of tile ``index`` (from 0), for a target in another set to link
+        to; given one now if it has none. The revision doesn't change: the id is nothing a
+        person set, and no open editor or LeadStinger should be refused over it. A write from
+        a copy read before gets it back (:func:`setlinks.carry_ids`)."""
+        with self._lock:
+            d, meta, manifest = self._load(set_id)
+            self._check(set_id, meta, base_revision)
+            tiles = _the_set(manifest).get("tiles", [])
+            if not 0 <= index < len(tiles) or not isinstance(tiles[index], dict):
+                raise NotFound(f"Set {set_id} has no tile {index}.")
+            before = tiles[index].get(setlinks.ID)
+            own = setlinks.tile_id(tiles, index)
+            if own != before:
+                self._write(d, meta, manifest)
+            return {"id": set_id, "revision": meta["revision"], "tile": index,
+                    setlinks.ID: own}
 
     def rename(self, set_id: str, name: str, base_revision: int | None = None) -> dict:
         name = check_name(name)

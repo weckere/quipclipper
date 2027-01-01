@@ -769,6 +769,7 @@ from overwriting each other.
 | POST | `/api/sets/{id}/media?ext=` | `sets.write` | Add one clip or picture (the body) for a manifest to name. |
 | POST | `/api/sets/{id}/tiles?title=&ext=&base_revision=` | `sets.write` | Add a tile playing the clip in the body, at the end. |
 | PUT | `/api/sets/{id}/tiles/{tile}/file?ext=&base_revision=` | `sets.write` | Give tile `tile` (from 0) the clip in the body. |
+| POST | `/api/sets/{id}/tiles/{tile}/id?base_revision=` | `sets.write` | Tile `tile`'s `hosted_id`, given one if it has none, for an action in another set to link to. |
 | POST | `/api/sets/{id}/rename` | `sets.write` | `{name, base_revision?}`. |
 | POST | `/api/sets/{id}/duplicate` | `sets.write` | `{name?}`: a copy, a new set at revision 1. |
 
@@ -821,7 +822,7 @@ ones included.
 
 **The revision rule.** Every change to a set's manifest adds 1 to its `revision`: a
 replace, a manifest write, a tile added or given a new clip, a rename. Adding media
-(`POST …/media`) doesn't, nor does reading. A write that names `base_revision` is refused
+(`POST …/media`) doesn't, nor does giving a tile an id (`POST …/tiles/{tile}/id`) or reading. A write that names `base_revision` is refused
 unless that is the set's revision now, with **`409`**
 `{"detail": "Set … is at revision 4, not 3: …", "revision": 4}`; nothing is changed. The
 client reads the set again (`GET /api/sets/{id}`), merges or asks its user, and writes again
@@ -844,8 +845,8 @@ back as `If-None-Match` to get `304` when nothing has.
 hosted_tile, state, set_name, tile, title}`. `state` is `ok`, `set_gone` (that set was
 deleted, or was never on this server) or `tile_gone` (its tile was removed); `tile` is the
 tile's place there now and `title` its title, both `null` for a whole set. A target whose set
-or tile is gone stays in the manifest and does nothing. A set with links has a longer `ETag`,
-which also changes when one of them does.
+or tile is gone stays in the manifest and does nothing. A set with links, or with a tile that
+has a `hosted_id`, has a longer `ETag`, which also changes when one of those does.
 
 #### Media
 
@@ -915,7 +916,15 @@ upload them just before the write that names them; a write naming one that is go
 Two shortcuts write the manifest for you: `POST /api/sets/{id}/tiles` adds a tile
 `{file, title?}` at the end (→ the summary plus `tile`, its place, and `file`), and
 `PUT /api/sets/{id}/tiles/{tile}/file` gives an existing tile a new clip, keeping every
-other field of it (`404` for a tile that isn't there). `POST /api/sets/{id}/rename`
+other field of it (`404` for a tile that isn't there).
+
+To point an action at a tile of another set, ask for that tile's id:
+`POST /api/sets/{id}/tiles/{tile}/id` → `{id, revision, tile, hosted_id}`, and write
+`{"set": 1, "hosted_set": id, "hosted_tile": hosted_id}` into the action's `targets`
+([links](#hosted-sets)). A tile without an id is given one, which doesn't change the set's
+`revision`: a copy read before can still be written, and the id is put back on its tile then.
+
+`POST /api/sets/{id}/rename`
 `{name, base_revision?}` renames the set; `POST /api/sets/{id}/duplicate` `{name?}` copies
 it into a new set (default name: the same, numbered), whose actions reach into the same other
 sets, while other sets' actions stay on the original; `DELETE /api/sets/{id}` →
@@ -934,9 +943,11 @@ changes are those of `quipclipper sets.edit` (the same operations, in `setgrid.j
 `trim_start`, `trim_end`, `volume`, `muted`, `gain_db`, `fade_in`, `fade_out`, `loop`, `hold`,
 `pausable`, `one_shot`, `mode` (kept as LeadStinger's older builds read it), `vamp`
 (`[start, end]`, inside the trim and at least 0.05 s long, else LeadStinger drops it; a
-`trim_start` moved into it cuts it) and `markers` (`[{"name", "at"}]`, `at` in seconds into
-the clip, in time order, each name once whatever its case); an action
-tile's `targets` in the set itself are renumbered when tiles move. Every other field is sent
+`trim_start` moved into it cuts it), `markers` (`[{"name", "at"}]`, `at` in seconds into
+the clip, in time order, each name once whatever its case) and, on a tile without a clip,
+`action` (`{"kind", "fade", "targets"}`: `kind` is `play`, `fade`, `stop`, `pause` or
+`play_on`, `fade` 0–60 seconds, and a target's `offset` 0–3600 seconds, left out at 0). An
+action tile's `targets` in the set itself are renumbered when tiles move. Every other field is sent
 back as it came, links to other sets included.
 
 #### Limits and safety
@@ -1044,7 +1055,7 @@ throw them out. Times are UTC ISO 8601 with `Z`.
   | `play.receive` | play lines sent to this device | `GET /api/play/receive` and `POST /api/play/receive/{id}`, for the app's own [play target](#play-targets) only |
   | `play.send` | play lines on paired devices | `GET /api/play/targets` and `POST /api/play/targets/{id}` ([play targets](#play-targets)) |
   | `sets.read` | read the soundboard sets kept here | `GET /api/sets`, `GET /api/sets/{id}`, its `media/{media}` and its `lsset` ([hosted sets](#hosted-sets)) |
-  | `sets.write` | add, change and delete the soundboard sets kept here | every write of the [hosted sets](#hosted-sets): `POST /api/sets`, `PUT` and `DELETE /api/sets/{id}`, and its `manifest`, `media`, `tiles`, `tiles/{tile}/file`, `rename` and `duplicate` |
+  | `sets.write` | add, change and delete the soundboard sets kept here | every write of the [hosted sets](#hosted-sets): `POST /api/sets`, `PUT` and `DELETE /api/sets/{id}`, and its `manifest`, `media`, `tiles`, `tiles/{tile}/file`, `tiles/{tile}/id`, `rename` and `duplicate` |
 
   plus what every client may do: `GET /api/health`, `GET /api/clients/check`,
   `DELETE /api/clients/self`, and pairing again (`POST /api/pair`, `GET /api/pair/{id}`).
