@@ -489,6 +489,8 @@ input[type="checkbox"].switch:disabled { cursor: default; }
 .crop-opt[hidden], .crop-fields[hidden] { display: none; }
 .crop-opt select, .crop-opt input { margin-top: 0; font-size: 0.82rem; }
 .crop-opt input { width: 4.2rem; }
+.clip-size { font-variant-numeric: tabular-nums; }
+.clip-size:empty { display: none; }
 /* What Burn in subtitles draws: size, position and the lines as fields, a row of their own. */
 .burn-opts { flex: 1 1 100%; min-width: 0; display: flex; flex-wrap: wrap; align-items: center; gap: 0.4rem 0.9rem; font-size: 0.8rem; color: var(--dim); }
 .burn-opts[hidden] { display: none; }

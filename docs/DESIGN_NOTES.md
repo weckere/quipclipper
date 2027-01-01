@@ -341,6 +341,37 @@ path: opt-in, and refused with `lossless: true`.
 - *The box in the browser* does the same arithmetic (`cropBox` in `app.js`); a test runs both
   on the same cases.
 
+**Resolution and quality** (D-209; `resolution`, `quality`, `encode.py`) are for a re-encoded
+video clip only, and asking for either with `lossless: true` is refused, like a crop.
+
+- *Today's settings are the default.* `balanced` is x264's own CRF 23 and VAAPI's QP 24, and with
+  neither option (or `original` and `balanced`) the ffmpeg command is the one it always was; a
+  test compares it word for word. `compact` and `sharp` are five steps either way, which halved
+  and doubled the size in trials. The audio is the same in all three.
+- *A box, not a height.* `720p` is what fits 1280×720, or 720×1280 for a tall picture. By height
+  alone a 9:16 crop of a 1080p film (608×1080) would shrink for nothing; by the short side a
+  2.39:1 film would come out 1720 wide. Nothing is enlarged.
+- *Order.* Crop, scale, subtitles, encoder. The crop is in percent of the source, and what it
+  leaves may fit already; the lines are drawn last, at the size they are seen at, so they
+  are as sharp and as large in proportion as at full size. With VAAPI all of that runs on the
+  CPU, which has the decoded picture anyway, and only the finished frame is uploaded: no
+  `scale_vaapi`, and no reason to fall back to software.
+- *GIFs and stills.* A GIF is always 480 pixels wide, so both are refused for it. A still takes
+  `resolution`; a picture file has no such quality setting.
+
+**The size estimate** (D-210; `clip.estimate`, `GET /api/clip/estimate`, `estimate.py`). A CRF
+encode has no size until it is made. A table of bitrates would know nothing of the picture, and
+a trial encode of a sample can take a slow server most of a minute for each change of an
+option. But the source's encoder met the same picture, so the estimate reads the bitrate the
+source has over the first ten seconds of the clip and scales it: to the power 0.6 (a generous
+source doesn't make the clip as generous), by pixels to the power 0.8, by a factor of two per
+quality step, and by how much its codec does with a bit; then it adds AAC's default rate for each audio
+stream kept. The formula is in the module's docstring, its constants fitted to trial encodes of
+eleven sources. On five others (1080p film with grain, 1080p HEVC at 4 Mbit/s, 720p, a DVD's
+MPEG-2, flat graphics; 60 clips of 4 and 12 s) it gave 0.63 to 1.57 times the real size, 0.95 in
+the middle. That is scenery and graphics, encoded in software: films with people in them weren't tried, and the factor for VAAPI
+(1.5) is an assumption. Hence "about", two digits, and "half or double" wherever it is explained.
+
 ---
 
 ## 9. The mkvmerge backend

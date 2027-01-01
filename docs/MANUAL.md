@@ -387,6 +387,8 @@ Opening a file opens its workspace.
   into the picture, with their text, size and position to change (it keeps Exact on; see
   [Burned-in subtitles](#burned-in-subtitles)),
   **Crop** to keep only part of the picture (it keeps Exact on too; see [Cropping](#cropping)),
+  **Resolution** and **Quality** for a smaller or finer clip, with about how large it will be (while Exact
+  is on; see [Resolution, quality and size](#resolution-quality-and-size)),
   **Save frame** for a picture of the frame at the playhead (see [Still frames](#still-frames)),
   **Format** for audio (Passthrough,
   FLAC, WAV), and **Name**, the clip's path template (**Tokens** lists what it can use).
@@ -808,12 +810,14 @@ quipclipper clip QUERY --video FILE [OPTIONS]
 | `--burn-position` | `bottom` | Where it draws them: `bottom` or `top`. |
 | `--burn-lines` | — | Draw the lines in this file instead (SRT, VTT, ASS, or JSON), to fix or shorten one for this clip. |
 
-**Picture** (see [Cropping](#cropping))
+**Picture** (see [Cropping](#cropping), [Resolution, quality and size](#resolution-quality-and-size))
 
 | Option | Default | Description |
 |---|---|---|
 | `--crop` | — | Crop a video clip or GIF: a ratio (`9:16`, `1:1`, `4:5`, `16:9` or any `W:H`), or a rectangle `X,Y,W,H` in percent of the picture. Re-encodes, so not with `--lossless`. |
 | `--crop-at` | `50,50` | Where a `--crop` ratio sits: `X,Y` in percent of the room it leaves (`0,50` left edge, `100,50` right edge). |
+| `--resolution` | `original` | `original`, `1080p` or `720p`: make the picture of a re-encoded video clip fit that. Never enlarges. |
+| `--quality` | `balanced` | `compact` (about half the size), `balanced` or `sharp` (about twice), for a re-encoded video clip. |
 
 **Choosing matches** (see [Searching and the picker](#searching-and-the-picker))
 
@@ -826,7 +830,7 @@ quipclipper clip QUERY --video FILE [OPTIONS]
 | `--max-span` | 3 | Max consecutive captions a single match may join. |
 
 Before cutting, QuipClipper prints a preview (the selected match, the clip range and
-mode, and any relevant notes) and asks you to confirm — unless `--yes` is given.
+mode, about how large a re-encoded video will be, and any relevant notes) and asks you to confirm — unless `--yes` is given.
 
 ### `quipclipper tracks`
 
@@ -1075,6 +1079,32 @@ quipclipper clip "make it so" -v episode.mkv --crop 25,0,50,100
   rest are cut; the web app's status and `clip.batch` (on stderr, and as `skipped` in its
   `--json` output) say so.
 
+### Resolution, quality and size
+
+A re-encoded video clip can be made smaller, for a chat or a slow line, or finer:
+
+```bash
+quipclipper clip "make it so" -v episode.mkv --resolution 720p --quality compact
+quipclipper clip.estimate episode.mkv --start 61 --end 64 --resolution 720p
+# about 1.6 MB, 1280x720, 7 s
+```
+
+- **`--resolution`** (the web app: **Resolution**) `1080p` or `720p` makes the picture fit
+  1920×1080 or 1280×720, upright for a tall one, in its own shape: a wide film comes out
+  1280×534. A picture that fits already stays as it is; nothing is enlarged. It counts after a
+  [crop](#cropping), and [burned-in subtitles](#burned-in-subtitles) keep their proportions.
+  [Still frames](#still-frames) take it too.
+- **`--quality`** (**Quality**): `balanced` is what clips get otherwise, `compact` is about half
+  that size and `sharp` about twice. The sound is the same in all three.
+- **About how large** it will be stands beside them in the web app, with the size of the
+  picture; `clip` says it before asking you to proceed (on a local file), and `clip.estimate`
+  any time. It is worked out from the source's own bitrate there, since the encoder aims at a quality
+  and not a size: expect the clip to be somewhere between half and double. A YouTube video has
+  no estimate until it is downloaded.
+- Both are for clips that are re-encoded. In the web app they show while **Exact** is on; on
+  the CLI they can't be combined with `--lossless`, and `clip.batch` re-encodes when one is
+  given. A GIF is always 480 pixels wide and takes neither.
+
 ### Still frames
 
 **Save frame** in the Selection panel's options saves the frame at the playhead as a picture
@@ -1098,7 +1128,8 @@ quipclipper clip.still episode.mkv --at 62.5 --format jpeg --burn-subs
   same way (`--burn-lines`, `--burn-size`, `--burn-position`). With no line on screen then,
   nothing is saved and it says so.
 - `--crop` and `--crop-at` (the web app: **Crop**) keep part of it, as in a clip: see
-  [Cropping](#cropping).
+  [Cropping](#cropping). `--resolution` (**Resolution**) makes it
+  [smaller](#resolution-quality-and-size).
 - An audio file has no frame to save, even with cover art.
 - HDR video isn't tone-mapped, so its frames look pale, as a re-encoded clip of it does.
 

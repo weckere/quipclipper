@@ -28,8 +28,8 @@ Paths are the server's paths. The token is the server's `QC_API_TOKEN`; the CLI
 sends it as `X-API-Key` for the app and as basic-auth user `api` for the nginx
 password gate in front of it.
 
-**On local files.** `search`, `clip`, `clip.still`, `tracks` and `status` also work with
-no server, on files on this machine:
+**On local files.** `search`, `clip`, `clip.still`, `clip.estimate`, `tracks` and `status`
+also work with no server, on files on this machine:
 
 ```sh
 quipclipper search "i'll be back" --subs movie.srt

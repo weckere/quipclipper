@@ -30,6 +30,14 @@ from pathlib import Path
 from quipclipper import waveform
 from quipclipper.burn import BurnStyle
 from quipclipper.crop import Crop, crop_filters
+from quipclipper.encode import (
+    asks_encode,
+    check_encode,
+    fit,
+    scale_filters,
+    vaapi_args,
+    x264_args,
+)
 from quipclipper.waveform import pan_filter
 from quipclipper.models import Cue, Match, format_timestamp
 
@@ -399,6 +407,20 @@ def plan_crop(source: str | Path, crop: Crop) -> tuple[list[str], tuple[int, int
         raise RuntimeError(str(exc)) from None
 
 
+def plan_scale(source: str | Path, resolution: str | None, frame: tuple[int, int] | None = None,
+               ) -> tuple[list[str], tuple[int, int] | None]:
+    """The filters that bring the picture (``frame``, when a crop already set its size) down
+    to ``resolution``, and the size it then has. No filters when it is no larger than that;
+    no size either when the source has no video."""
+    if frame is None:
+        size = _picture_size(source, "V:0")
+        if size is None:
+            return [], None
+        frame = size[:2]
+    to = fit(frame, resolution)
+    return (scale_filters(to), to) if to else ([], frame)
+
+
 def _ass_filter(path: str | Path, frame: tuple[int, int]) -> str:
     """The filter that draws the ASS file ``path``. ``original_size`` is the shown picture's,
     so the letters keep their shape on a video with non-square pixels (a DVD)."""
@@ -560,11 +582,17 @@ def _ffmpeg_args(
     audio_rates: list[int] | None = None,
     burn_filter: str | None = None,
     crop: list[str] | None = None,
+    scale: list[str] | None = None,
+    quality: str | None = None,
 ) -> list[str]:
     """The ffmpeg command for one cut.
 
     ``crop`` (:func:`plan_crop`'s filters) comes first in a re-encoded video or a GIF, so
     the subtitles are drawn on, and the GIF's width is that of, the cropped picture.
+    ``scale`` (:func:`plan_scale`'s) follows it in a video, before the subtitles: they are
+    drawn at the size they are seen at. Both run on the CPU, so VAAPI gets a finished
+    picture to upload. ``quality`` (:mod:`quipclipper.encode`) moves the encoder's setting;
+    None and ``balanced`` leave it.
 
     ``burn_filter`` (:func:`_ass_filter`) draws subtitles into a re-encoded video. Its
     times count from ``rng.start``: with ``-ss`` before ``-i`` a decoded frame at the
@@ -663,18 +691,18 @@ def _ffmpeg_args(
         maps += trims
     else:
         maps = ["-map", "0:v:0?"] + _audio_map_args(audio_indices, optional=True)
-    draw = [*(crop or []), *([burn_filter] if burn_filter else [])]
+    draw = [*(crop or []), *(scale or []), *([burn_filter] if burn_filter else [])]
     if video_encoder == "h264_vaapi":
         # Intel Quick Sync via VAAPI: initialise the render node, upload frames to
         # the GPU, and encode there. cut_clip retries on libx264 if this fails.
         dev = ["-vaapi_device", vaapi_device] if vaapi_device else []
         return (head + dev + inputs + dur + maps
                 + ["-vf", ",".join([*draw, "format=nv12,hwupload"]),
-                   "-c:v", "h264_vaapi", "-qp", "24",
+                   "-c:v", "h264_vaapi", *vaapi_args(quality),
                    "-c:a", "aac", "-movflags", "+faststart", out_arg])
     vf = ["-vf", ",".join(draw)] if draw else []
     return (head + inputs + dur + maps + vf
-            + ["-c:v", "libx264", "-c:a", "aac", "-movflags", "+faststart", out_arg])
+            + ["-c:v", "libx264", *x264_args(quality), "-c:a", "aac", "-movflags", "+faststart", out_arg])
 
 
 def cut_clip(
@@ -696,6 +724,8 @@ def cut_clip(
     burn_cues: list[Cue] | None = None,
     burn_style: BurnStyle | None = None,
     crop: Crop | None = None,
+    resolution: str | None = None,
+    quality: str | None = None,
 ) -> Path:
     """Cut `source` between `rng.start` and `rng.end` into the chosen `kind`.
 
@@ -712,6 +742,12 @@ def cut_clip(
 
     `crop` (a re-encoded video clip or a GIF) keeps just that part of the picture, with even
     sides; burned-in lines are laid out inside it. A source with no video fails.
+
+    `resolution` and `quality` (a re-encoded video clip only; the names in
+    :mod:`quipclipper.encode`) make the picture smaller, never larger, and the encoding
+    tighter or finer. Without them, or with ``original`` and ``balanced``, the command is the
+    same as ever. :func:`quipclipper.estimate.estimate_clip` says about how large the clip
+    will be.
 
     `audio_codec` (``"wav"`` or ``"flac"``, audio kind only) overrides copy/encode
     mode with a **full-mix lossless re-encode**: one audio stream is decoded and
@@ -736,6 +772,10 @@ def cut_clip(
         raise ValueError("burn_cues needs a re-encoded video clip (kind='video', lossless=False)")
     if crop is not None and kind != "gif" and (kind != "video" or lossless):
         raise ValueError("crop needs a GIF or a re-encoded video clip (kind='video', lossless=False)")
+    check_encode(resolution, quality)
+    if asks_encode(resolution, quality) and (kind != "video" or lossless):
+        raise ValueError("resolution and quality need a re-encoded video clip "
+                         "(kind='video', lossless=False)")
     if shutil.which("ffmpeg") is None:
         raise RuntimeError("ffmpeg not found on PATH. Install ffmpeg to cut clips.")
     if is_url:
@@ -745,6 +785,9 @@ def cut_clip(
         raise RuntimeError(f"Video file not found: {source}")
 
     crop_chain, frame = plan_crop(source, crop) if crop is not None else (None, None)
+    scale = None
+    if asks_encode(resolution, None):
+        scale, frame = plan_scale(source, resolution, frame)
 
     if out is None:
         if kind == "audio" and audio_codec is not None:
@@ -816,6 +859,7 @@ def cut_clip(
             default_sub_index=default_sub_track, sub_count=sub_count,
             video_encoder=enc, vaapi_device=dev, aux_audio=aux_audio,
             audio_rates=audio_rates, burn_filter=burn_filter, crop=crop_chain,
+            scale=scale, quality=quality,
         )
     try:
         try:

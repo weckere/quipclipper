@@ -43,6 +43,15 @@ Every commit on `dev` that changes behaviour adds a line under **Unreleased**;
   picture to crop: it is skipped and the rest are cut, in the web app and in `clip.batch
   --crop`, which used to stop there. The batch's status keeps saying what was skipped or
   couldn't be submitted; `clip.batch` lists it as `skipped`.
+- **Choose a re-encoded clip's resolution and quality, and see its size first.** While **Exact**
+  is on, the workspace's clip options have **Resolution** (original, 1080p, 720p; a smaller
+  picture is never enlarged) and **Quality** (compact, balanced, sharp), and beside them about
+  how large the clip will be. Burned-in subtitles are sized for the final picture, and **Save
+  frame** takes the resolution too. On the CLI `--resolution` and `--quality` on the clip
+  commands, `--resolution` on `clip.still`, and `clip.estimate FILE --start --end` for the
+  size, which `clip` also says before it asks to proceed; in the API `resolution`, `quality` and
+  `GET /api/clip/estimate`. Without them a clip is encoded as before, and a lossless one is
+  still a stream copy.
 
 ### Machine transcription (M21)
 

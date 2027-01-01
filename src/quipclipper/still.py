@@ -21,9 +21,11 @@ from quipclipper.clip import (
     _probe_streams,
     _shown_frame,
     plan_crop,
+    plan_scale,
     render_clip_ass,
 )
 from quipclipper.crop import Crop
+from quipclipper.encode import check_encode
 from quipclipper.models import Cue, format_timestamp
 
 # What --format / `format` takes -> the file's extension.
@@ -82,9 +84,11 @@ def _seek(at: float, frame_rate: str | None) -> float:
 
 
 def _filters(info: dict, fmt: str, draw: str | None,
-             crop: list[str] | None = None) -> str:
-    """The crop, square pixels and RGB (where the line is drawn), then JPEG's own colours."""
-    scale = "scale=w=round(iw*sar):h=ih:flags=lanczos"
+             crop: list[str] | None = None, size: tuple[int, int] | None = None) -> str:
+    """The crop, square pixels (at ``size``, when it is to be smaller) and RGB (where the
+    line is drawn), then JPEG's own colours."""
+    w, h = size or ("round(iw*sar)", "ih")
+    scale = f"scale=w={w}:h={h}:flags=lanczos"
     if info.get("color_space", "unknown") == "unknown" and (info.get("height") or 0) >= 720:
         scale += ":in_color_matrix=bt709"  # what players assume for an untagged HD video
     chain = [*(crop or []), scale, "setsar=1", "format=rgb24"]
@@ -97,17 +101,19 @@ def _filters(info: dict, fmt: str, draw: str | None,
 
 def save_still(source: str | Path, at: float, out: str | Path, *, fmt: str = "png",
                burn_cues: list[Cue] | None = None, burn_style: BurnStyle | None = None,
-               crop: Crop | None = None) -> Path:
+               crop: Crop | None = None, resolution: str | None = None) -> Path:
     """Write the frame of ``source`` shown at ``at`` seconds to ``out`` as ``fmt`` (png or
     jpeg), replacing a file of that name.
 
     ``burn_cues`` are the source's lines: the one on screen at ``at`` is drawn into the
     picture (``burn_style``: its size and place), and with none there this fails rather
     than give a bare picture. ``crop`` keeps
-    that part of the picture, as in a clip, with the line laid out inside it. ``source``
+    that part of the picture, as in a clip, with the line laid out inside it, and
+    ``resolution`` makes it smaller as a clip's does (never larger). ``source``
     may be an http(s) stream URL, as in :func:`quipclipper.clip.cut_clip`."""
     if fmt not in STILL_EXT:
         raise ValueError(f"format must be one of {', '.join(STILL_EXT)}, got {fmt!r}")
+    check_encode(resolution, None)
     if at < 0:
         raise ValueError("at must be 0 or more")
     for tool in ("ffmpeg", "ffprobe"):
@@ -121,6 +127,7 @@ def save_still(source: str | Path, at: float, out: str | Path, *, fmt: str = "pn
         raise RuntimeError(no_picture("This source" if is_url else Path(source).name))
 
     crop_chain, frame = plan_crop(source, crop) if crop is not None else (None, None)
+    scale, frame = plan_scale(source, resolution, frame) if resolution else (None, frame)
 
     ass = None
     if burn_cues is not None:
@@ -150,7 +157,8 @@ def save_still(source: str | Path, at: float, out: str | Path, *, fmt: str = "pn
             args = ["ffmpeg", "-nostdin", "-y", "-v", "error",
                     *(_URL_INPUT_FLAGS if is_url else []),
                     "-ss", f"{seek:.6f}", "-i", _argv_path(source),
-                    "-map", "0:V:0", *count, "-vf", _filters(info, fmt, draw, crop_chain),
+                    "-map", "0:V:0", *count, "-vf", _filters(
+                        info, fmt, draw, crop_chain, frame if scale else None),
                     *_ENCODE[fmt], "-f", "image2", "-update", "1", _argv_path(part)]
             try:
                 return subprocess.run(args, capture_output=True, text=True, timeout=_TIMEOUT)

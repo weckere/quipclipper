@@ -693,8 +693,26 @@
                 </span>
                 <span id="crop-note" class="muted" hidden>The box doesn't show over the YouTube player: set X and Y, or change Player to Server stream.</span>
               </span>
+              <!-- How a re-encoded clip comes out (M20): shown while Exact is on. -->
+              <span id="encode-opts" class="crop-opt video-only-opt">
+                <label title="Make the picture smaller, for the clip and for Save frame: it fits 1920×1080 or 1280×720 (upright for a tall picture). A smaller picture is never enlarged.">Resolution
+                  <select id="clip-resolution">
+                    <option value="original" selected>Original</option>
+                    <option value="1080p">1080p</option>
+                    <option value="720p">720p</option>
+                  </select>
+                </label>
+                <label title="How finely the clip's video is encoded: Compact is about half the size of Balanced, Sharp about twice.">Quality
+                  <select id="clip-quality">
+                    <option value="compact">Compact</option>
+                    <option value="balanced" selected>Balanced</option>
+                    <option value="sharp">Sharp</option>
+                  </select>
+                </label>
+                <span id="clip-size" class="clip-size" data-action="clip.estimate" title="About how large the clip will be, going by the source's own bitrate here: it can come out half that size, or twice it"></span>
+              </span>
               <span class="still-opt video-only-opt">
-                <button type="button" id="still-btn" data-action="clip.still" class="btn" title="Save the frame at the playhead as a picture in the clips library, named like a clip. With Burn in subtitles on, the line on screen is drawn into it, as you edited it; with a Crop, only that part is saved.">Save frame</button>
+                <button type="button" id="still-btn" data-action="clip.still" class="btn" title="Save the frame at the playhead as a picture in the clips library, named like a clip. With Burn in subtitles on, the line on screen is drawn into it, as you edited it; with a Crop, only that part is saved, and at the Resolution chosen.">Save frame</button>
                 <select id="still-format" aria-label="Frame format" title="PNG keeps every pixel; JPEG makes a smaller file">
                   <option value="png" selected>PNG</option>
                   <option value="jpeg">JPEG</option>

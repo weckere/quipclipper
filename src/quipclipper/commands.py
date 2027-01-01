@@ -14,6 +14,7 @@ from dataclasses import dataclass, field, replace
 from typing import Any
 
 from quipclipper.burn import BURN_POSITIONS, BURN_SIZES
+from quipclipper.encode import QUALITIES, RESOLUTIONS
 
 # Where a parameter goes on the wire. FILE: a local file whose bytes are the request body.
 PATH, QUERY, BODY, CLIENT, FILE = "path", "query", "body", "client", "file"
@@ -133,6 +134,12 @@ _CLIP_OPTIONS = (
     Param("crop_at", "str", "Where a --crop ratio sits, as X,Y in percent of the room it "
           "leaves: 0,50 is the left edge, 100,50 the right. Default: 50,50, the middle.",
           where=BODY),
+    Param("resolution", "str", "Make the picture of a re-encoded video clip fit 1920x1080 or "
+          "1280x720 (upright for a tall one); a smaller one is never enlarged. Default: "
+          "original.", where=BODY, choices=tuple(RESOLUTIONS)),
+    Param("quality", "str", "How finely a video clip is re-encoded: compact is about half "
+          "the size of balanced, sharp about twice. Default: balanced. clip.estimate says "
+          "about how large it will be.", where=BODY, choices=tuple(QUALITIES)),
     Param("split_channels", "bool", "Split a surround track into per-group files.",
           where=BODY, default=False),
     Param("split_format", "str", "Format for --split-channels.", where=BODY, default="wav",
@@ -606,6 +613,9 @@ COMMANDS: tuple[Command, ...] = (
                           "(9:16, 1:1, 4:5, 16:9 or any W:H), or a rectangle X,Y,W,H in "
                           "percent of it.", where=BODY),
                     next(p for p in _CLIP_OPTIONS if p.name == "crop_at"),
+                    Param("resolution", "str", "Make the picture fit 1920x1080 or 1280x720, "
+                          "as clip.create does. Default: original.", where=BODY,
+                          choices=tuple(RESOLUTIONS)),
                     next(p for p in _CLIP_OPTIONS if p.name == "template"),
                     *_JOB_FOLLOW,
                     Param("subs", "str", "Subtitle file for --burn-subs (else "
@@ -614,7 +624,22 @@ COMMANDS: tuple[Command, ...] = (
                           "the video.", where=CLIENT, flags=("-o",), local_only=True)),
             mode="both", response="job",
             ui="Save frame (Selection panel), with Burn in subtitles (its Size, Position and "
-            "edited lines), Crop and Frame format"),
+            "edited lines), Crop, Resolution and Frame format"),
+
+    Command("clip.estimate", "About how large a re-encoded video clip will be, before cutting "
+            "it: the options that change its size, as clip.create takes them. Worked out from "
+            "the source's own bitrate there; the clip can be half that size or twice it.",
+            "GET", "/api/clip/estimate",
+            params=(Param("path", "str", "Video to cut from.", main=True, required=True),
+                    Param("start", "float", "Clip start in seconds.", default=0.0),
+                    Param("end", "float", "Clip end in seconds. Default: end of file."),
+                    Param("before", "float", "Seconds of padding before the start.",
+                          default=2.0, flags=("-b",)),
+                    Param("after", "float", "Seconds of padding after the end.",
+                          default=2.0, flags=("-a",)),
+                    *(replace(p, where=QUERY) for p in _CLIP_OPTIONS if p.name in (
+                        "audio_tracks", "crop", "crop_at", "resolution", "quality"))),
+            mode="both", ui="The size beside Quality in the clip options"),
 
     # --- jellyfin --------------------------------------------------------------------------
     Command("jellyfin.sessions", "What each Jellyfin client is playing: device, title, "

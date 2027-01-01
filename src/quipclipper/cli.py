@@ -17,6 +17,7 @@ Examples:
 
 from __future__ import annotations
 
+import contextlib
 import inspect
 import json
 import keyword
@@ -48,6 +49,7 @@ from quipclipper.client import (
     CliError,
     Context,
     Transport,
+    _wire,
     build_request,
     call,
     download_job_files,
@@ -90,6 +92,8 @@ from quipclipper.burn import (
     load_burn_lines,
 )
 from quipclipper.crop import parse_crop
+from quipclipper.encode import QUALITIES, RESOLUTIONS, asks_encode
+from quipclipper.estimate import about_size, estimate_clip
 from quipclipper.models import Match
 from quipclipper.naming import clip_template_context, render_clip_template, resolve_template
 from quipclipper.search import search
@@ -562,6 +566,10 @@ def _fmt_still(data: dict) -> None:
         typer.secho(f"Wrote {f}", fg="green")
 
 
+def _fmt_estimate(data: dict) -> None:
+    typer.echo(f"{data['text']}, {data['width']}x{data['height']}, {data['seconds']:g} s")
+
+
 def _fmt_bookmarks(data: dict) -> None:
     for b in data.get("bookmarks") or []:
         typer.echo(f"{b.get('id')}  {b.get('source_name') or b.get('path')}  "
@@ -850,7 +858,8 @@ _FORMATTERS = {
     "library.browse": _fmt_entries, "library.find": _fmt_entries,
     "search.item": _fmt_matches, "search.folder": _fmt_matches,
     "job.get": _fmt_job, "job.wait": _fmt_job, "job.list": _fmt_jobs,
-    "clip.create": _fmt_job, "clip.still": _fmt_still, "clip.nowplaying": _fmt_job, "clips.backfill": _fmt_job, "youtube.add": _fmt_job, "youtube.download": _fmt_job,
+    "clip.create": _fmt_job, "clip.still": _fmt_still, "clip.estimate": _fmt_estimate,
+    "clip.nowplaying": _fmt_job, "clips.backfill": _fmt_job, "youtube.add": _fmt_job, "youtube.download": _fmt_job,
     "item.fetch-subs": _fmt_job, "index.fetch-subs": _fmt_job,
     "item.fetch-metadata": _fmt_job, "index.fetch-metadata": _fmt_job,
     "index.library": _fmt_lib_job, "index.library-status": _fmt_lib_index,
@@ -1150,6 +1159,18 @@ def clip(
         help="Where a --crop ratio sits, as X,Y in percent of the room it leaves: 0,50 is "
              "the left edge, 100,50 the right. Default: 50,50, the middle.",
     ),
+    resolution: Optional[Literal[tuple(RESOLUTIONS)]] = typer.Option(
+        None,
+        "--resolution",
+        help="Make the picture of a re-encoded video clip fit 1920x1080 or 1280x720 (upright "
+             "for a tall one); a smaller one is never enlarged. Default: original.",
+    ),
+    quality: Optional[Literal[tuple(QUALITIES)]] = typer.Option(
+        None,
+        "--quality",
+        help="How finely a video clip is re-encoded: compact is about half the size of "
+             "balanced, sharp about twice. Default: balanced.",
+    ),
     default_sub_track: Optional[int] = typer.Option(None, "--default-sub-track", help="Subtitle track (s:N) to mark as the default in a video clip. Server mode."),
     template: Optional[str] = typer.Option(None, "--template", help="Output name template, e.g. '{show}/S{season}E{episode}_{title}_{timestamp}' (tokens in docs/CLI.md). Default: the clip_template setting."),
     before: float = typer.Option(2.0, "--before", "-b", help="Seconds of padding before the line."),
@@ -1207,6 +1228,16 @@ def clip(
             c.remote or not video.is_file() or has_picture(video))):
         typer.secho(f"{video.name} has no video, so there is nothing to crop.", fg="red", err=True)
         raise typer.Exit(code=2)
+    if asks_encode(resolution, quality):
+        if kind != "video":
+            typer.secho("--resolution and --quality only apply to --type video"
+                        + (" (a GIF is always 480 pixels wide)." if kind == "gif" else "."),
+                        fg="red", err=True)
+            raise typer.Exit(code=2)
+        if lossless:
+            typer.secho("--resolution and --quality re-encode the video; they can't be "
+                        "combined with --lossless.", fg="red", err=True)
+            raise typer.Exit(code=2)
     template = (template or "").strip() or c.settings.get("clip_template") or None
     if template and not c.remote:
         template = resolve_template(template)  # an earlier default reads as today's
@@ -1214,6 +1245,7 @@ def clip(
         if kind == "video" and video.suffix.lower() in AUDIO_EXTS:
             kind = "audio"  # as the server (and local mode) do, before picking lossless
             burn_subs, burn_size, burn_position, burn_lines = False, None, None, None
+            resolution = quality = None
         _run_server(c, "clip.create", {
             "query": query, "path": str(video), "start": start, "end": end,
             "match_index": index, "track": track, "cue_text": cue_text, "kind": kind,
@@ -1225,6 +1257,7 @@ def clip(
             "remux_first": remux_first, "embed_subs": embed_subs,
             "burn_subs": burn_subs, "burn_size": burn_size, "burn_position": burn_position,
             "burn_lines": burn_lines, "crop": crop, "crop_at": crop_at,
+            "resolution": resolution, "quality": quality,
             "split_channels": split_channels, "split_format": split_format,
             "split_groups": split_groups, "channel_subset": channel_subset,
             "include_lfe": include_lfe, "template": template, "default_sub_track": default_sub_track,
@@ -1268,6 +1301,7 @@ def clip(
     if kind == "video" and video.suffix.lower() in AUDIO_EXTS:
         kind = "audio"
         burn_subs = False
+        resolution = quality = None
         typer.secho(f"{video.name} is audio-only — cutting an audio clip.", fg="yellow")
     # Default cut mode mirrors the web app: re-encode video for a frame-exact clip
     # (a lossless copy can only start on a keyframe → runs long on long-GOP
@@ -1424,6 +1458,10 @@ def clip(
             mode += ", subtitles burned in"
         if crop_box:
             mode += f", cropped to {crop}"
+        if asks_encode(resolution, None):
+            mode += f", {resolution}"
+        if quality:
+            mode += f", {quality} quality"
 
     if chosen:
         typer.echo(f"Will clip {len(chosen)} match(es) ({kind}, {mode}):")
@@ -1481,6 +1519,14 @@ def clip(
             "falls back to libx264 if it fails.",
             fg="bright_black",
         )
+    if kind == "video" and not lossless and not c.json:
+        with contextlib.suppress(RuntimeError):  # no video, or a crop that the cut will refuse
+            sizes = [estimate_clip(
+                video, rng, crop=crop_box, resolution=resolution, quality=quality,
+                audio_indices=audio_indices,
+                video_encoder="h264_vaapi" if hw_reencode else "libx264") for rng in ranges]
+            typer.secho(f"  size: {about_size(sum(s.bytes for s in sizes))}, "
+                        f"{sizes[0].width}x{sizes[0].height}.", fg="bright_black")
     if not yes:
         typer.confirm("Proceed?", default=True, abort=True)
 
@@ -1513,7 +1559,7 @@ def clip(
             video_encoder="h264_vaapi" if hw_reencode else "libx264",
             vaapi_device=vaapi_device if hw_reencode else None,
             burn_cues=lines_to_burn, burn_style=look if burn_subs else None,
-            crop=crop_box,
+            crop=crop_box, resolution=resolution, quality=quality,
         )]
 
     single = len(ranges) == 1
@@ -1708,7 +1754,9 @@ def _client_clip_batch(c: Context, v: dict) -> Any:
     shared = {p.name: v.get(p.name) for p in reg._CLIP_OPTIONS}
     # The web app's batch bars default to a lossless copy (Exact unchecked).
     if shared.get("lossless") is None:
-        shared["lossless"] = not (shared.get("burn_subs") or shared.get("crop"))  # these re-encode
+        shared["lossless"] = not (  # these re-encode
+            shared.get("burn_subs") or shared.get("crop")
+            or asks_encode(shared.get("resolution"), shared.get("quality")))
     shared["template"] = shared.get("template") or c.settings.get("clip_template")
     cmd = reg.BY_ID["clip.create"]
     jobs, skipped = [], []
@@ -2296,13 +2344,36 @@ def _local_still(c: Context, v: dict) -> Any:
         return {"files": [str(save_still(video, at, out, fmt=fmt, burn_cues=cues,
                                      burn_style=burn_style(v.get("burn_size"),
                                                            v.get("burn_position")),
-                                     crop=crop))]}
+                                     crop=crop, resolution=v.get("resolution")))]}
     except RuntimeError as exc:
         raise CliError(str(exc), code="failed") from None
 
 
+def _local_estimate(c: Context, v: dict) -> Any:
+    """clip.estimate on this machine's file, for the encoder a cut here would use."""
+    video = Path(str(v["path"])).expanduser()
+    if not video.is_file():
+        raise CliError(f"Video file not found: {video}", code="not_found")
+    start = v.get("start") or 0.0
+    end = v["end"] if v.get("end") is not None else _probe_duration(video)
+    pad = [2.0 if v.get(k) is None else v[k] for k in ("before", "after")]
+    try:
+        if end is None or end <= start:
+            raise ValueError("The clip's end must come after its start (give --end).")
+        if min(start, *pad) < 0:
+            raise ValueError("--start, --before and --after can't be negative.")
+        return estimate_clip(
+            video, ClipRange(max(0.0, start - pad[0]), end + pad[1]),
+            crop=parse_crop(v.get("crop"), v.get("crop_at")), resolution=v.get("resolution"),
+            quality=v.get("quality"), audio_indices=_wire(v.get("audio_tracks"), "list[int]"),
+            video_encoder="h264_vaapi" if vaapi_h264_available() else "libx264").as_dict()
+    except (ValueError, RuntimeError) as exc:
+        raise CliError(str(exc), code="usage", exit_code=EXIT_USAGE) from None
+
+
 _LOCAL = {
     "clip.still": _local_still,
+    "clip.estimate": _local_estimate,
     "update.status": lambda c, v: _local_update(c, v, check=False),
     "update.check": lambda c, v: _local_update(c, v, check=True),
     "item.transcribe": _local_transcribe,

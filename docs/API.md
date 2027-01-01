@@ -633,6 +633,7 @@ asks; CLI `media.link`.
 |---|---|---|
 | POST | `/api/clip` | Start a clip job (JSON body, see below). Returns `{job_id, status}`. |
 | POST | `/api/clip/still` | Save one frame of a video as a picture (JSON body, [below](#post-apiclipstill-body)). Returns `{job_id, status}`. |
+| GET | `/api/clip/estimate?path=` | About how large a re-encoded video clip will be, before cutting it ([below](#get-apiclipestimate)). |
 | GET | `/api/jobs?active=` | `{jobs}`: every queued or running job, newest first, however many and however old, then the 20 that ended last. `active=true`: only the queued and running ones, so `{"jobs": []}` means nothing is in progress (a restart would end anything listed; [transcriptions](#after-a-restart) start again). |
 | GET | `/api/jobs/{id}` | One job's status/result: `files` it wrote (`{name, size, clip}`, where `clip` is the file's path in the clips library, as `/api/clips/download/{clip}` takes it) and, for some jobs, a `result` object (the link of a Send to LeadStinger job). |
 | DELETE | `/api/jobs/{id}` | Cancel a queued job / prune a finished one → `{cancelled}`; a running job that can stop (folder subtitle backfill, a LeadStinger set, the clips backfill) → `{cancelling}`; any other running job (a clip cut) → 409, and it finishes. |
@@ -1508,7 +1509,7 @@ sidecars existed get one from `POST /api/clips/backfill` (`clips.backfill`), mar
 | `cues_source` | Which subtitles `cues` came from: see [Subtitle cues](#subtitle-cues). Present exactly when `cues` is. |
 | `codec`, `channels`, `sample_rate`, `video_codec`, `duration` | From ffprobe after the cut (the first audio stream). |
 | `jellyfin` | `{id, type, show, season, episode, title, year}` when Jellyfin knows the source, else `null`. |
-| `lossless`, `audio_format`, `burned_subs`, `burn_size`, `burn_position`, `crop`, `crop_at`, `set`, `split`, `size` | The cut's options (`burned_subs` only as `true`, on a clip or still with its subtitles in the picture; `burn_size` and `burn_position` as the request gave them, only on one that did; `crop` and `crop_at` as the request gave them, only on a cropped one), the LeadStinger set a sent line went to, whether a channel split wrote it, its size in bytes. |
+| `lossless`, `audio_format`, `burned_subs`, `burn_size`, `burn_position`, `crop`, `crop_at`, `resolution`, `quality`, `set`, `split`, `size` | The cut's options (`burned_subs` only as `true`, on a clip or still with its subtitles in the picture; `burn_size` and `burn_position` as the request gave them, only on one that did; `crop` and `crop_at` as the request gave them, only on a cropped one; `resolution` and `quality` likewise, only when the request had them), the LeadStinger set a sent line went to, whether a channel split wrote it, its size in bytes. |
 | `burned_lines` | The lines drawn into the picture, only when the request sent its own (`burn_lines`): `[{start, end, text}]` in the clip file's seconds, as `cues`, which still holds the source's. On a still, `[{text}]`. |
 | `name`, `items` | Sets only: the set's name and its tiles (`title`, `notes`, `source`, `line`, `padding`, `trim_start`, `trim_end`, and `cues` + `cues_source` when the tile has subtitles). |
 | `parsed` | Backfill only: `{season, episode, year}` read from the names. |
@@ -1638,14 +1639,37 @@ CLI).
 | `burn_lines` | — | The lines `burn_subs` draws, instead of the source's own: `[{"start": 61.2, "end": 63, "text": "…"}, …]` in seconds of the source, 1 to 20,000 of them. They replace all of them, so send every line the clip should show; those outside the cut are ignored, one with blank text isn't drawn, and a line break in the text is kept. The source needs no subtitles then, and its subtitle file is never changed. |
 | `crop` | — | Keep only part of the picture of a video clip or GIF: a ratio `"W:H"` (`"9:16"`, `"1:1"`, `"4:5"`, `"16:9"` or any other; the largest box of that shape), or a rectangle `"X,Y,W,H"`. All numbers of a rectangle and of `crop_at` are percentages of the picture as it is shown, so they mean the same on any resolution. Width and height come out even, pixels square, and `burn_subs` lines are laid out inside the crop. Always re-encodes: `lossless` left out counts as `false`, and for a video clip `lossless: true` is 400. So are `kind: "audio"`, a source with no video (it isn't cut as audio; the reply has `"code": "no_video"` beside `detail`, so a batch can skip it) and a crop that isn't one; the job fails when a side would be under 16 pixels. |
 | `crop_at` | `"50,50"` | Where a `crop` ratio sits, `"X,Y"` in percent of the room it leaves: `"0,50"` is the left edge, `"100,50"` the right. Not with a rectangle. |
+| `resolution` | `"original"` | `original` \| `1080p` \| `720p`: make the picture of a video clip fit 1920×1080 or 1280×720 (upright for a picture taller than wide), keeping its shape. A picture that fits already is left alone, never enlarged. It comes after `crop`, and `burn_subs` lines are sized for the result. |
+| `quality` | `"balanced"` | `compact` \| `balanced` \| `sharp`: how finely the video is encoded. `balanced` is what a clip gets without it, `compact` about half that size, `sharp` about twice. Like `resolution` (other than `original`) it always re-encodes: `lossless` left out counts as `false`, and `lossless: true` or another `kind` is 400 (a GIF is always 480 pixels wide). An audio-only source is cut as audio without them. |
 | `default_sub_track` | — | Subtitle track (s:N) to mark as the default in the saved video clip. |
 | `chapters` | `true` | Keep chapters (mkvmerge). |
 | `template` | default | Output-name template; default `{source}/{timestamp}_{cue}_{folder}`. Tokens, and which come from Jellyfin: [docs/CLI.md](CLI.md#settings). |
 
+## `GET /api/clip/estimate`
+
+About how large `POST /api/clip` makes a **re-encoded video** clip (`lossless: false`) with the
+same options. It cuts nothing and reads a few seconds of the source at most.
+
+| Parameter | Default | Notes |
+|---|---|---|
+| `path` | — | **Required.** A video, or `yt:<video-id>` once it is downloaded (400 before). A source with no video is 400. |
+| `start`, `end` | `0`, end of file | The range in seconds. |
+| `before`, `after` | `2.0` | Padding around it, 0–60. |
+| `audio_tracks` | all | The audio streams kept; repeat it for several. |
+| `crop`, `crop_at`, `resolution`, `quality` | — | As in [the clip's body](#post-apiclip-body). |
+
+```json
+{"bytes": 3565158, "text": "about 3.4 MB", "seconds": 7.0, "width": 1280, "height": 720}
+```
+
+`text` is the number to show (the web app and the CLI do), `width` and `height` the clip's
+picture. The encoder aims at a quality, not a size, so this is worked out from the source's own
+bitrate at that place and can be off by half or double.
+
 ## `POST /api/clip/still` body
 
 Saves the frame a player shows at `at` (the last one that starts at or before it) into the
-clips library, at the size it is shown, named and described like a clip. It is a job like
+clips library, at the size it is shown (or a smaller `resolution`), named and described like a clip. It is a job like
 any clip, whose one file is the picture.
 
 | Field | Default | Notes |
@@ -1658,6 +1682,7 @@ any clip, whose one file is the picture.
 | `track` | auto | Subtitle track (s:N) for `burn_subs`. |
 | `cue_text` | — | Dialogue for the `{cue}` naming token. |
 | `crop`, `crop_at` | — | Keep only part of the picture, as [a clip's `crop`](#post-apiclip-body) does. |
+| `resolution` | `"original"` | Make the picture fit 1920×1080 or 1280×720, as [a clip's `resolution`](#post-apiclip-body) does. |
 | `template` | default | Output-name template, as for a clip. `{timestamp}` and `{end}` are both `at`; a name already taken gets `_2`, `_3`…. |
 
 ## Worked example: find a line and cut an audio clip

@@ -2445,6 +2445,8 @@ async function openItem(path, name, opts) {
   // "Audio only" / "Exact (re-encode)" are video-source concepts — hide them when
   // the source is already audio (the clip is always an audio passthrough/format).
   document.querySelectorAll(".video-only-opt").forEach((el) => { el.hidden = isAudioOnly; });
+  currentItem.streamed = !!info.is_youtube && !info.downloaded;  // no file here to measure
+  encodeDraw();
   // iOS decodes H.264 + HEVC natively (over HLS); other video codecs
   // (XviD/MPEG-4 ASP, MPEG-2, VC1, …) must be re-encoded — the iOS side of B22.
   const iosVideoReencode = IS_IOS && primaryVideo && !IOS_PLAYABLE_VIDEO.has((primaryVideo.codec || "").toLowerCase());
@@ -4531,6 +4533,7 @@ function wfFollowSelection() {
 /** The selection changed: redraw, and move the view to it unless a handle did it. */
 function wfOnSelection() {
   burnDraw();
+  encodeDraw();
   updateMapSelection();
   if (!wf.path) return;
   if (!wf.fromHandle) wfFollowSelection();
@@ -5803,6 +5806,7 @@ function cropBody() {
 function cropSet(next) {
   Object.assign(crop, next);
   cropDraw();
+  encodeDraw();
 }
 
 /** A new item starts with the box in the middle; the chosen shape stays. */
@@ -5925,7 +5929,7 @@ async function makeClip() {
     lossless: !reencodeVideo && fmt === "lossless",
     backend: "auto",
     embed_subs: kind === "video",  // implicit (B17): always embed for video
-    ...(kind === "video" ? { ...burnBody(burnSelection()), ...cropBody() } : {}),
+    ...(kind === "video" ? { ...burnBody(burnSelection()), ...cropBody(), ...encodeBody() } : {}),
     split_channels: splitCh,
     split_format: fmt === "lossless" ? "wav" : fmt,
     channel_subset: splitCh ? chan : undefined,
@@ -5966,7 +5970,7 @@ async function makeClip() {
 }
 
 /** Save the frame at the playhead as a picture; Burn in subtitles draws its line into it (as
- *  edited in the options), and Crop keeps just that part. */
+ *  edited in the options), Crop keeps just that part, and Resolution makes it smaller. */
 async function saveStill() {
   if (!currentItem) return;
   const at = Math.max(0, Math.round(playerTime() * 1000) / 1000);
@@ -5979,6 +5983,7 @@ async function saveStill() {
       format: $("still-format").value,
       ...burnBody(burnCues(scriptCues, at - 0.01, at + 0.01)),
       ...cropBody(),
+      ...encodeBody({ still: true }),
       track: selectedSubTrack(),
       cue_text: cue ? cue.text : undefined,
       template: clipTemplate(),
@@ -5991,6 +5996,59 @@ async function saveStill() {
     setClipIndicator("failed", { error: err.message });
   }
 }
+
+// --- resolution, quality and the clip's size (M20) ------------------------------------------
+// #encode-opts shows while the clip would be re-encoded. The size comes from the server
+// (GET /api/clip/estimate), so it is the one clip.estimate prints.
+
+const SIZE_DELAY = 400;  // ms without a change before the size is asked for
+let sizeTimer = null;
+let sizeAsked = "";  // the request the size shown, or on its way, belongs to
+
+/** Whether ✂ would re-encode a video: what the two choices apply to. */
+function encodeOn() {
+  const chan = getSelectedChan();
+  return !!currentItem && !currentItem.audioOnly && $("clip-exact").checked
+    && !$("clip-audio-only").checked && (!chan || chan === "whole");
+}
+
+/** The resolution and quality of a clip's request, or a frame's (which has no quality);
+ *  only what differs from the usual, and nothing while the choices aren't shown. */
+function encodeBody({ still = false } = {}) {
+  if (!encodeOn()) return {};
+  const body = {}, resolution = $("clip-resolution").value, quality = $("clip-quality").value;
+  if (resolution !== "original") body.resolution = resolution;
+  if (quality !== "balanced" && !still) body.quality = quality;
+  return body;
+}
+
+/** Show or hide the choices, and ask about the size when the clip they'd make changed. */
+function encodeDraw() {
+  const on = encodeOn(), sel = on && !currentItem.streamed ? wfAnchor() : null;
+  $("encode-opts").hidden = !on;
+  let url = "";
+  if (sel) {
+    const query = new URLSearchParams({ path: currentItem.path, ...wireRange(...sel), ...cropBody(), ...encodeBody() });
+    const audio = getSelectedAudio();
+    if (audio != null) query.set("audio_tracks", audio);
+    url = `/api/clip/estimate?${query}`;
+  }
+  if (url === sizeAsked) return;
+  sizeAsked = url;
+  clearTimeout(sizeTimer);
+  if (!url) { $("clip-size").textContent = ""; return; }
+  sizeTimer = setTimeout(async () => {
+    let text = "";
+    try {
+      const size = await getJSON(url);
+      text = `${size.text}, ${size.width}×${size.height}`;
+    } catch {}  // no estimate: the clip can be cut all the same
+    if (url === sizeAsked) $("clip-size").textContent = text;
+  }, SIZE_DELAY);
+}
+
+["clip-exact", "clip-burn", "clip-crop", "clip-audio-only", "clip-resolution", "clip-quality", "ss-audio", "ss-chan"]
+  .forEach((id) => $(id).addEventListener("change", encodeDraw));
 
 // Append a row to the per-page Clips list (newest first) and return it.
 function addClipRow(jobId, label) {

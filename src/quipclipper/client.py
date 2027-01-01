@@ -325,7 +325,8 @@ def _error_from(resp: Response, path: str = "") -> CliError:
         return CliError(message, code="no_video" if code == "no_video" else "bad_request",
                         exit_code=EXIT_USAGE)
     if resp.status == 404:
-        if path.startswith(_PATH_ROUTES) or path in ("/api/clip", "/api/clip/still"):
+        if path.startswith(_PATH_ROUTES) or path in ("/api/clip", "/api/clip/still",
+                                                       "/api/clip/estimate"):
             message += (" (paths are resolved on the server; use --local for a file on "
                         "this machine)")
         return CliError(message, code="not_found")

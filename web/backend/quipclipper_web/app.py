@@ -74,6 +74,8 @@ from quipclipper.mkv import (
 )
 from quipclipper.burn import BURN_ALONE, BURN_POSITIONS, BURN_SIZES, BurnStyle, burn_style
 from quipclipper.crop import Crop, parse_crop
+from quipclipper.encode import QUALITIES, RESOLUTIONS, asks_encode
+from quipclipper.estimate import estimate_clip
 from quipclipper.search import Prefilter
 from quipclipper.still import (
     STILL_EXT,
@@ -427,6 +429,9 @@ class BurnLine(BaseModel):
 # burn_size, burn_position and burn_lines of a clip and of a still.
 BurnSize = Annotated[str | None, Field(pattern=f"^({'|'.join(BURN_SIZES)})$")]
 BurnPosition = Annotated[str | None, Field(pattern=f"^({'|'.join(BURN_POSITIONS)})$")]
+# resolution and quality of a clip (quipclipper.encode); a still takes the first.
+Resolution = Annotated[str | None, Field(pattern=f"^({'|'.join(RESOLUTIONS)})$")]
+Quality = Annotated[str | None, Field(pattern=f"^({'|'.join(QUALITIES)})$")]
 BurnLines = Annotated[list[BurnLine] | None, Field(min_length=1, max_length=20000)]
 
 
@@ -477,6 +482,10 @@ class ClipRequest(BaseModel):
     # crop_at ("X,Y"), or a rectangle "X,Y,W,H", in percent. Always a re-encode, as above.
     crop: str | None = Field(None, max_length=64)
     crop_at: str | None = Field(None, max_length=64)
+    # Make a video clip's picture fit a resolution, and encode it more tightly or finely.
+    # Either (but "original") is a re-encode, as above.
+    resolution: Resolution = None
+    quality: Quality = None
     # Channel split
     split_channels: bool = False
     split_format: str = Field("wav", pattern="^(wav|flac|original)$")
@@ -511,6 +520,7 @@ class StillRequest(BaseModel):
     cue_text: str | None = None  # for the {cue} naming token
     crop: str | None = Field(None, max_length=64)  # crop and crop_at: as ClipRequest's
     crop_at: str | None = Field(None, max_length=64)
+    resolution: Resolution = None  # as ClipRequest's
     template: str | None = None  # as ClipRequest's
 
 
@@ -545,6 +555,11 @@ def _burn_meta(req: ClipRequest | StillRequest) -> dict:
 def _crop_meta(req: ClipRequest | StillRequest) -> dict:
     """The sidecar's crop fields, as they were asked for."""
     return {k: v.strip() for k in ("crop", "crop_at") if (v := getattr(req, k) or "").strip()}
+
+
+def _encode_meta(req: ClipRequest | StillRequest) -> dict:
+    """The sidecar's resolution and quality, as they were asked for."""
+    return {k: v for k in ("resolution", "quality") if (v := getattr(req, k, None))}
 
 
 class NothingToCrop(HTTPException):
@@ -4571,6 +4586,7 @@ def create_app(settings: Settings | None = None,
             req.kind = "audio"
             req.embed_subs = False
             req.burn_subs = False
+            req.resolution = req.quality = None
         else:
             video = _resolve_any(req.path)
         # If anything fails before the job is submitted, the extracted EPUB
@@ -4594,6 +4610,7 @@ def create_app(settings: Settings | None = None,
                     req.kind = "audio"
                     req.embed_subs = False
                     req.burn_subs = False
+                    req.resolution = req.quality = None
 
             # Determine the clip range: explicit start (with optional end) or
             # search-based. Omitting end with start set means "to the end of the
@@ -4651,6 +4668,16 @@ def create_app(settings: Settings | None = None,
                 if req.lossless and "lossless" in req.model_fields_set:
                     raise HTTPException(status_code=400, detail=(
                         "burn_subs re-encodes the video: send lossless false, or leave it out."))
+                req.lossless = False
+            if asks_encode(req.resolution, req.quality):
+                if req.kind != "video":
+                    raise HTTPException(status_code=400, detail=(
+                        "resolution and quality only apply to video clips"
+                        + (" (a GIF is always 480 pixels wide)." if req.kind == "gif" else ".")))
+                if req.lossless and "lossless" in req.model_fields_set:
+                    raise HTTPException(status_code=400, detail=(
+                        "resolution and quality re-encode the video: send lossless false, or "
+                        "leave it out."))
                 req.lossless = False
             if chan_subset and isinstance(video, Path) and video.is_file():
                 # Refuse a channel the stream doesn't have now, not as a failed job later.
@@ -4824,7 +4851,7 @@ def create_app(settings: Settings | None = None,
                          "end": round(line_end - rng.start, 3)},
                 "cue": cue_text or None,
                 "lossless": req.lossless, "audio_format": req.audio_format,
-                **_burn_meta(req), **_crop_meta(req),
+                **_burn_meta(req), **_crop_meta(req), **_encode_meta(req),
                 "jellyfin": clipmeta.jellyfin_fields(jf_entry),
                 **(meta_extra or {}),
             }
@@ -4916,6 +4943,7 @@ def create_app(settings: Settings | None = None,
                         video_encoder="h264_vaapi" if _hw_encode else "libx264",
                         vaapi_device=_VAAPI_DEVICE if _hw_encode else None,
                         aux_audio=aux, burn_cues=burn_cues, burn_style=look, crop=crop,
+                        resolution=req.resolution, quality=req.quality,
                     )]
                 finally:
                     if _epub_temp is not None:
@@ -4933,6 +4961,51 @@ def create_app(settings: Settings | None = None,
         label, do_cut, _title = _plan_clip(req)
         job = jobs.submit(do_cut, label=label)
         return {"job_id": job.id, "status": job.status.value}
+
+    @app.get("/api/clip/estimate")
+    def estimate_clip_size(
+        path: str = Query(...),
+        start: float = Query(0.0, ge=0, allow_inf_nan=False),
+        end: float | None = Query(None, gt=0, allow_inf_nan=False),
+        before: float = Query(2.0, ge=0, le=60),
+        after: float = Query(2.0, ge=0, le=60),
+        audio_tracks: list[Annotated[int, Field(ge=0)]] | None = Query(None),
+        crop: str | None = Query(None, max_length=64),
+        crop_at: str | None = Query(None, max_length=64),
+        resolution: Resolution = None,
+        quality: Quality = None,
+    ) -> dict:
+        """About how large POST /api/clip makes a re-encoded video clip with these options
+        (quipclipper.estimate says how it is worked out). Cuts nothing."""
+        yt_vid = youtube_items.parse_ref(path)
+        if yt_vid is not None:
+            try:
+                yt_store.meta(yt_vid)
+            except KeyError as exc:
+                raise HTTPException(status_code=404, detail=str(exc))
+            video = yt_store.video_path(yt_vid)
+            if video is None:
+                raise HTTPException(status_code=400, detail=(
+                    "There is no size estimate for a YouTube video until it is downloaded."))
+        else:
+            video = _resolve_any(epub_items.parse_ref(path)[0])
+        if not video.is_file():
+            raise HTTPException(status_code=404, detail=f"Not found: {path}")
+        if video.suffix.lower() in (*AUDIO_EXTS, ".epub"):
+            raise HTTPException(status_code=400, detail=(
+                f"{video.name} has no video, so there is no clip size to estimate."))
+        if end is None:
+            end = media.probe_duration(video)
+        if end is None or end <= start:
+            raise HTTPException(status_code=400, detail="end must come after start.")
+        try:
+            return estimate_clip(
+                video, ClipRange(max(0.0, start - before), end + after),
+                crop=parse_crop(crop, crop_at), resolution=resolution, quality=quality,
+                audio_indices=audio_tracks,
+                video_encoder="h264_vaapi" if _vaapi_h264_available() else "libx264").as_dict()
+        except (ValueError, RuntimeError) as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from None
 
     _still_naming = threading.Lock()
 
@@ -4978,7 +5051,7 @@ def create_app(settings: Settings | None = None,
             "source": {"path": req.path, "name": clean_title(name_source),
                        "url": (yt_meta or {}).get("webpage_url")},
             "at": round(req.at, 3), "cue": req.cue_text or None,
-            **_burn_meta(req), **_crop_meta(req),
+            **_burn_meta(req), **_crop_meta(req), **_encode_meta(req),
             **({"burned_lines": [{"text": c.text.strip()} for c in lines_at(own_lines, req.at)]}
                if own_lines is not None else {}),
             "jellyfin": clipmeta.jellyfin_fields(jf_entry),
@@ -5000,7 +5073,7 @@ def create_app(settings: Settings | None = None,
                     out = free_path(target, clipmeta.in_progress)
                     held.enter_context(clipmeta.writing(out))
                 written = [save_still(src, req.at, out, fmt=req.format, burn_cues=cues,
-                                      burn_style=look, crop=crop)]
+                                      burn_style=look, crop=crop, resolution=req.resolution)]
                 _write_sidecars(written, meta)
                 clipmeta.publish(written)
             return written
