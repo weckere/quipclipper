@@ -240,6 +240,21 @@
           <span id="search-chan-groups" class="chan-groups" hidden></span>
           <label class="checkbox-label" title="Re-encode video to H.264 so each clip is frame-exact (video only)."><input id="search-batch-exact" class="switch" type="checkbox" checked /> Exact (re-encode)</label>
           <label class="checkbox-label" title="Draw the subtitle lines into the picture, so they show in any player and anywhere you post the clip. Always re-encodes the video (Exact)."><input id="search-batch-burn" class="switch" type="checkbox" /> Burn in subtitles</label>
+          <span id="search-batch-burn-look" class="batch-burn-look" hidden>
+            <label>Text size
+              <select id="search-batch-burn-size" title="How large the burned-in lines are, in every clip of the batch">
+                <option value="small">Small</option>
+                <option value="normal" selected>Normal</option>
+                <option value="large">Large</option>
+              </select>
+            </label>
+            <label>Position
+              <select id="search-batch-burn-position" title="Where in the picture the burned-in lines are, in every clip of the batch">
+                <option value="bottom" selected>Bottom</option>
+                <option value="top">Top</option>
+              </select>
+            </label>
+          </span>
           <label class="batch-crop" title="Keep only the middle of the picture, in this shape. Video only: an audio file in the selection is skipped. Always re-encodes the video (Exact).">Crop
             <select id="search-batch-crop">
               <option value="" selected>Off</option>
@@ -326,6 +341,21 @@
           <span id="bm-chan-groups" class="chan-groups" hidden></span>
           <label class="checkbox-label" title="Re-encode video to H.264 so each clip is frame-exact (only applies when exporting video, i.e. with Audio only off). Audio is always cut frame-exact."><input id="bm-batch-exact" class="switch" type="checkbox" checked /> Exact (re-encode)</label>
           <label class="checkbox-label" title="Draw the subtitle lines into the picture, so they show in any player and anywhere you post the clip. Always re-encodes the video (Exact)."><input id="bm-batch-burn" class="switch" type="checkbox" /> Burn in subtitles</label>
+          <span id="bm-batch-burn-look" class="batch-burn-look" hidden>
+            <label>Text size
+              <select id="bm-batch-burn-size" title="How large the burned-in lines are, in every clip of the batch">
+                <option value="small">Small</option>
+                <option value="normal" selected>Normal</option>
+                <option value="large">Large</option>
+              </select>
+            </label>
+            <label>Position
+              <select id="bm-batch-burn-position" title="Where in the picture the burned-in lines are, in every clip of the batch">
+                <option value="bottom" selected>Bottom</option>
+                <option value="top">Top</option>
+              </select>
+            </label>
+          </span>
           <label class="batch-crop" title="Keep only the middle of the picture, in this shape. Video only: an audio file in the selection is skipped. Always re-encodes the video (Exact).">Crop
             <select id="bm-batch-crop">
               <option value="" selected>Off</option>

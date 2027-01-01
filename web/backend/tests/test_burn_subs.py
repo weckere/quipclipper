@@ -78,4 +78,4 @@ def test_each_exact_switch_has_a_burn_switch_that_is_off():
 def test_the_web_app_burns_only_into_video():
     js = (FRONTEND / "app.js").read_text()
     assert '...(kind === "video" ? { ...burnBody(burnSelection()), ...cropBody(), ...encodeBody() } : {})' in js
-    assert 'burnEl.checked && kind === "video"' in js
+    assert 'const burn = burnEl != null && burnEl.checked && kind === "video"' in js

@@ -52,6 +52,10 @@ Every commit on `dev` that changes behaviour adds a line under **Unreleased**;
   size, which `clip` also says before it asks to proceed; in the API `resolution`, `quality` and
   `GET /api/clip/estimate`. Without them a clip is encoded as before, and a lossless one is
   still a stream copy.
+- **Size and place a batch's burned-in lines.** With **Burn in subtitles** on, the batch
+  options of the search results and of the bookmarks have **Text size** (small, normal, large)
+  and **Position** (bottom, top) too, for every clip of the batch, as `clip.batch --burn-size`
+  and `--burn-position` do.
 
 ### Machine transcription (M21)
 

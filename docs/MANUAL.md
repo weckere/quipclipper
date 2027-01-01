@@ -270,7 +270,8 @@ Matches under 60 are left out (`--min-score` in the CLI, `min_score` in the API)
 - Tick lines (or **Select all**) to act on several: **Bookmark selected**, **Clip
   selected**, and the **Send to LeadStinger** toggle beside it. **Options** opens the
   batch options: Video / Audio only, Split channels (pick the channel groups), Exact,
-  Burn in subtitles, [Crop](#cropping), Format and the Name template.
+  Burn in subtitles (with its [Text size and Position](#burned-in-subtitles)),
+  [Crop](#cropping), Format and the Name template.
 
 ### The workspace
 
@@ -1042,6 +1043,9 @@ quipclipper clip "make it so" -v episode.mkv --burn-subs
   quipclipper clip "make it so" -v /shows/episode.mkv --burn-subs --burn-lines lines.json
   ```
 
+- The batch options of the search results and the bookmarks have **Text size** and
+  **Position** too, for every clip of the batch, but no fields to edit the lines: open a line
+  in its workspace for that. `clip.batch` takes `--burn-size` and `--burn-position`.
 - It is always a re-encode: the clip is the frame-exact H.264 MP4 that **Exact** makes, with
   the text added, and can't be combined with `--lossless`.
 - It needs an ffmpeg built with libass (Debian's and the Nix packages' are) and a font for

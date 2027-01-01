@@ -6555,10 +6555,13 @@ function wireBatchBar(prefix) {
   // Split channels is a sub-option of Audio only (same as the clip panel):
   // enabled only when Audio only is checked, forced off otherwise. The channel
   // picker shows only while splitting.
-  const crop = $(`${prefix}-batch-crop`);  // not in the clips bar
+  // Burn in subtitles and Crop are not in the clips bar. The size and position of the
+  // burned-in lines show only while there will be some.
+  const burn = $(`${prefix}-batch-burn`), crop = $(`${prefix}-batch-crop`);
   const applyGuard = () => {
     const audioOnly = $(`${prefix}-batch-audio`).checked;
     if (crop) crop.disabled = audioOnly;
+    if (burn) $(`${prefix}-batch-burn-look`).hidden = audioOnly || !burn.checked;
     const split = $(`${prefix}-batch-split`);
     split.disabled = !audioOnly;
     if (!audioOnly) split.checked = false;
@@ -6567,7 +6570,10 @@ function wireBatchBar(prefix) {
   };
   $(`${prefix}-batch-audio`).onchange = applyGuard;
   $(`${prefix}-batch-split`).onchange = applyGuard;
-  if ($(`${prefix}-batch-burn`)) wireExactLock(`${prefix}-batch-exact`, `${prefix}-batch-burn`, `${prefix}-batch-crop`);
+  if (burn) {
+    burn.onchange = applyGuard;
+    wireExactLock(`${prefix}-batch-exact`, `${prefix}-batch-burn`, `${prefix}-batch-crop`);
+  }
   applyGuard();  // set initial disabled state
 
   // Options live behind a toggle; their current values show as chips so the bar stays short.
@@ -6591,7 +6597,11 @@ function updateBatchSummary(prefix) {
   const exact = $(`${prefix}-batch-exact`);
   if (exact && !$(`${prefix}-batch-audio`).checked && exact.checked) chips.push("Exact");
   const burn = $(`${prefix}-batch-burn`);
-  if (burn && !$(`${prefix}-batch-audio`).checked && burn.checked) chips.push("Subtitles burned in");
+  if (burn && !$(`${prefix}-batch-audio`).checked && burn.checked) {
+    chips.push("Subtitles burned in");
+    const { burn_size, burn_position } = batchBurnLook(prefix);
+    if (burn_size || burn_position) chips.push(`Text ${[burn_size, burn_position].filter(Boolean).join(", ")}`);
+  }
   const crop = $(`${prefix}-batch-crop`);
   if (crop && !$(`${prefix}-batch-audio`).checked && crop.value) chips.push(`Crop ${crop.value}`);
   const fmt = $(`${prefix}-batch-format`);
@@ -6604,6 +6614,16 @@ wireBatchBar("clips");
 wireBatchBar("bm");
 wireBatchBar("search");
 
+/** The size and position of a bar's burned-in lines, where they differ from the usual (as the
+ *  workspace sends them). The lines themselves are edited only there, one clip at a time. */
+function batchBurnLook(prefix) {
+  const size = $(`${prefix}-batch-burn-size`).value, position = $(`${prefix}-batch-burn-position`).value;
+  return {
+    burn_size: size !== "normal" ? size : undefined,
+    burn_position: position !== "bottom" ? position : undefined,
+  };
+}
+
 /** Read the shared export options from a batch bar. */
 function batchOptions(prefix) {
   const audioOnly = $(`${prefix}-batch-audio`).checked;
@@ -6615,6 +6635,7 @@ function batchOptions(prefix) {
   const exactEl = $(`${prefix}-batch-exact`);
   const reencodeVideo = exactEl != null && exactEl.checked && kind === "video";
   const burnEl = $(`${prefix}-batch-burn`);
+  const burn = burnEl != null && burnEl.checked && kind === "video";
   const cropEl = $(`${prefix}-batch-crop`);
   // Which channel groups to export when splitting (e.g. just Center). All boxes
   // checked = every group (same as omitting it); none checked falls back to all.
@@ -6631,7 +6652,8 @@ function batchOptions(prefix) {
     lossless: !reencodeVideo && fmt === "lossless",
     backend: "auto",
     embed_subs: !(audioOnly || split),
-    burn_subs: burnEl != null && burnEl.checked && kind === "video",
+    burn_subs: burn,
+    ...(burn ? batchBurnLook(prefix) : {}),  // refused without burn_subs
     // A shape only, in the middle of the picture (crop_at's default): there is no box to drag.
     crop: cropEl != null && kind === "video" && cropEl.value ? cropEl.value : undefined,
     split_channels: split,

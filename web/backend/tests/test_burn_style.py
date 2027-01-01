@@ -15,6 +15,7 @@ import pytest
 from test_burn_subs import _cut
 from test_cli_parity import AppTransport
 from test_clip_cues import EXPECTED, _client, _fake_cut, _source
+from test_crop import _run_page
 from test_still import _fake_still, _save
 from waits import PATIENCE
 
@@ -195,12 +196,54 @@ def test_the_request_names_only_what_was_changed():
 @needs_frontend
 def test_the_controls():
     html = (FRONTEND / "index.html").read_text()
-    for control, known, usual in (("burn-size", BURN_SIZES, "normal"),
-                                  ("burn-position", BURN_POSITIONS, "bottom")):
-        select = re.search(rf'<select id="{control}".*?</select>', html, re.S).group(0)
-        assert re.findall(r'value="([^"]*)"', select) == list(known)
-        assert f'value="{usual}" selected' in select
+    for bar in ("", "search-batch-", "bm-batch-"):  # the workspace and the batch bars
+        for control, known, usual in (("burn-size", BURN_SIZES, "normal"),
+                                      ("burn-position", BURN_POSITIONS, "bottom")):
+            select = re.search(rf'<select id="{bar}{control}".*?</select>', html, re.S).group(0)
+            assert re.findall(r'value="([^"]*)"', select) == list(known)
+            assert f'value="{usual}" selected' in select
     assert re.search(r'<div id="burn-opts"[^>]* hidden>', html)
     assert "burnEdits.clear();" in _function("openItem")  # edits are one file's
     assert "burnDraw();" in _function("wfOnSelection")
     assert "burnDraw();" in _function("loadScript")
+
+
+_BATCH = ("batchBurnLook", "batchOptions", "updateBatchSummary", "wireExactLock", "wireBatchBar")
+
+
+@needs_frontend
+@needs_node
+@pytest.mark.parametrize("bar", ["search", "bm"])
+def test_a_batch_sends_the_size_and_position_of_its_burned_in_lines(bar):
+    got = _run_page(_BATCH, f"""
+      const c = (name) => $("{bar}-batch-" + name);
+      c("burn").type = "checkbox"; c("burn-size").value = "normal"; c("burn-position").value = "bottom";
+      wireBatchBar("{bar}");
+      const seen = () => {{ updateBatchSummary("{bar}"); const o = batchOptions("{bar}");
+        return [c("burn-look").hidden, o.burn_subs, o.burn_size ?? null, o.burn_position ?? null,
+                /Text [^<]*/.exec(c("summary").innerHTML)?.[0] ?? null]; }};
+      const steps = [seen()];
+      const step = (name, to) => {{ c(name).change(to); steps.push(seen()); }};
+      step("burn", {{ checked: true }});
+      step("burn-size", {{ value: "large" }});
+      step("burn-position", {{ value: "top" }});
+      step("audio", {{ checked: true }});
+      step("audio", {{ checked: false }});
+      step("burn", {{ checked: false }});
+      return steps;""")
+    assert got == [
+        [True, False, None, None, None],
+        [False, True, None, None, None],
+        [False, True, "large", None, "Text large"],
+        [False, True, "large", "top", "Text large, top"],
+        [True, False, None, None, None],  # Audio only: nothing to draw into
+        [False, True, "large", "top", "Text large, top"],
+        [True, False, None, None, None]]  # the server refuses them without burn_subs
+
+
+@needs_frontend
+@needs_node
+def test_the_clips_bar_works_without_them():
+    got = _run_page(_BATCH, """
+      wireBatchBar("clips"); updateBatchSummary("clips"); return batchOptions("clips");""")
+    assert got["burn_subs"] is False and not {"burn_size", "burn_position"} & got.keys()

@@ -236,9 +236,12 @@ def test_the_batch_bars_offer_the_same_shapes():
 
 _PAGE = """
 const els = {};
-const $ = (id) => (els[id] ??= id.startsWith("clips-batch-crop") ? null
-  : { checked: false, value: "", textContent: "", options: [{ text: "Passthrough" }], selectedIndex: 0 });
+const $ = (id) => (els[id] ??= /^clips-batch-(exact|burn|crop)/.test(id) ? null
+  : { checked: false, value: "", textContent: "", options: [{ text: "Passthrough" }], selectedIndex: 0,
+      heard: [], addEventListener(_type, fn) { this.heard.push(fn); }, querySelector: () => ({}),
+      change(to) { Object.assign(this, to); this.onchange?.(); this.heard.forEach((fn) => fn()); } });
 const CHAN_GROUPS = [], clipTemplateFrom = () => "", escapeHtml = (s) => s;
+const setPassthroughAllowed = () => {};
 """
 
 
