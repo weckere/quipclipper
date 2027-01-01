@@ -938,7 +938,7 @@ COMMANDS: tuple[Command, ...] = (
             destructive=True, ui="Set editor ▸ Save"),
     Command("sets.edit", "Change a hosted set as the web editor does: arrange its pads "
             "(move, blank, unblank, remove), set a pad's title, emoji, colour, trim, volume, "
-            "gain, fades, loop, press options, vamp and markers, what an action pad does and "
+            "gain, fades, loop, press options, vamp, markers and picture, what an action pad does and "
             "its targets (also pads of other hosted sets), add a pad or give one a new "
             "clip, rename it. Reads the set, applies each --op in order and writes the whole manifest "
             "back (409 when it changed since). Every field it doesn't change is kept. "
@@ -968,7 +968,7 @@ COMMANDS: tuple[Command, ...] = (
                           required=True),
                     Param("ext", "str", "Its type, e.g. flac. Default: told from its "
                           "first bytes.")),
-            ui="Set editor ▸ Add pads / Replace clip"),
+            ui="Set editor ▸ Add pads / Replace clip / Add picture"),
     Command("sets.add-tile", "Add a tile playing an audio file at the end of a hosted set.",
             "POST", "/api/sets/{set_id}/tiles",
             params=(Param("set_id", "str", "Set id.", where=PATH, main=True, required=True),

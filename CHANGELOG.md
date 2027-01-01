@@ -173,6 +173,11 @@ Every commit on `dev` that changes behaviour adds a line under **Unreleased**;
   `SET_ID:PAD`), `target 2 set 0 offset=1.5`, `target 2 move 1 0`, `target 2 remove 0`.
   `POST /api/sets/{id}/tiles/{tile}/id` (`sets.tile-id`) gives a pad the id a target in
   another set names it by.
+- **The set editor shows and edits a pad's picture**: the board draws it under the title, and
+  the inspector adds one (PNG, JPEG, GIF, WebP or BMP), replaces it, takes it off, and sets
+  whether it fills the pad or shows whole, its layer and its opacity. CLI: `sets.add-media`,
+  then `sets.edit SET -o "set 0 picture=media/SHA.png"` (or `off`), `set 0 picture_fit=fit`,
+  `picture_layer=overlay`, `picture_opacity=0.5`.
 
 ## [0.12.0] - 2026-12-11
 

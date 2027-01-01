@@ -34,8 +34,12 @@
   // What an action pad does to its targets (LeadStinger's ActionKind, in its menu's order).
   const ACTION_KINDS = ["play", "fade", "stop", "pause", "play_on"];
   const ACTION_FADE = 3, ACTION_FADE_MAX = 60, OFFSET_MAX = 3600;  // seconds
+  // The pictures LeadStinger opens, and how it draws one, each with its default first.
+  const PICTURE_EXTS = ["png", "jpg", "jpeg", "gif", "webp", "bmp"];
+  const PICTURE_LAYERS = ["underlay", "overlay"], PICTURE_FITS = ["fill", "fit"], PICTURE_OPACITY = 0.35;
   const FIELDS = ["title", "emoji", "color", "trim_start", "trim_end", "volume", "muted",
-    "gain_db", "fade_in", "fade_out", "loop", "hold", "pausable", "one_shot", "vamp"];
+    "gain_db", "fade_in", "fade_out", "loop", "hold", "pausable", "one_shot", "vamp",
+    "picture", "picture_layer", "picture_fit", "picture_opacity"];
 
   class EditError extends Error {}
 
@@ -262,6 +266,30 @@
     else delete tile.vamp;
   }
 
+  /** The picture on the pad, media/<sha256>.<ext>, and how it is drawn. LeadStinger writes
+   *  the three settings with every picture and none without one. */
+  function setPicture(tile, field, value) {
+    if (field === "picture") {
+      if (value == null || value === "" || value === "off") {
+        for (const k of ["picture", "picture_layer", "picture_fit", "picture_opacity"]) delete tile[k];
+        return;
+      }
+      if (!PICTURE_EXTS.includes(extOf(media(value, "picture")))) {
+        throw new EditError(`a picture is a file of type ${PICTURE_EXTS.join(", ")}, not ${JSON.stringify(value)}`);
+      }
+      tile.picture = value;
+      tile.picture_layer ??= PICTURE_LAYERS[0];
+      tile.picture_fit ??= PICTURE_FITS[0];
+      tile.picture_opacity ??= PICTURE_OPACITY;
+      return;
+    }
+    if (!tile.picture) throw new EditError("the tile has no picture");
+    if (field === "picture_opacity") { tile[field] = num(value, 0, 1, field); return; }
+    const words = field === "picture_layer" ? PICTURE_LAYERS : PICTURE_FITS;
+    if (!words.includes(value)) throw new EditError(`${field} must be ${words.join(" or ")}, not ${JSON.stringify(value)}`);
+    tile[field] = value;
+  }
+
   function setField(tile, field, value) {
     const orDelete = (k, v) => { if (v) tile[k] = v; else delete tile[k]; };
     switch (field) {
@@ -302,6 +330,9 @@
       }
       case "vamp":
         setVamp(tile, value);
+        break;
+      case "picture": case "picture_layer": case "picture_fit": case "picture_opacity":
+        setPicture(tile, field, value);
         break;
       default:
         throw new EditError(`the editor doesn't change ${JSON.stringify(field)}; one of: ${FIELDS.join(", ")}`);
@@ -468,9 +499,11 @@
     return out;
   }
 
-  function media(v) {
+  const extOf = (name) => name.slice(name.lastIndexOf(".") + 1);
+
+  function media(v, name = "file") {
     if (typeof v !== "string" || !v.startsWith("media/")) {
-      throw new EditError(`file must name media/<sha256>.<ext>, not ${JSON.stringify(v)}`);
+      throw new EditError(`${name} must name media/<sha256>.<ext>, not ${JSON.stringify(v)}`);
     }
     return v;
   }
@@ -660,6 +693,17 @@
     return b - a >= VAMP_MIN ? [a, b] : null;
   }
 
+  /** The tile's picture as LeadStinger draws it: {name (in the set's media), layer, fit,
+   *  opacity}, its defaults where a setting is missing or can't be read; null: none. */
+  function pictureOf(tile) {
+    const p = tile.picture;
+    if (typeof p !== "string" || !p.startsWith("media/")) return null;
+    const one = (v, words) => (words.includes(v) ? v : words[0]);
+    const o = tile.picture_opacity;
+    return { name: p.slice(6), layer: one(tile.picture_layer, PICTURE_LAYERS), fit: one(tile.picture_fit, PICTURE_FITS),
+      opacity: isNum(o) ? Math.min(Math.max(o, 0), 1) : PICTURE_OPACITY };
+  }
+
   /** Where in the clip playback is, `elapsed` seconds after it began at `from`, wrapping in
    *  the section `loop` ([start, end], or null). */
   function playPos(from, elapsed, loop) {
@@ -700,9 +744,9 @@
   }
 
   const api = {
-    COLORS, COLOR_FILL, FIELDS, DEFAULT_COLUMNS, GAIN_DB_MAX, FADE_MAX, VAMP_MIN, ACTION_KINDS, EditError,
+    COLORS, COLOR_FILL, FIELDS, DEFAULT_COLUMNS, GAIN_DB_MAX, FADE_MAX, VAMP_MIN, ACTION_KINDS, PICTURE_EXTS, EditError,
     derive, put, find, take, gridOf, columnsOf, arrange, apply, pressOf, rowMove,
-    placeAfterTake, dropAt, staysPut, titleSize, trimOf, vampOf, playPos,
+    placeAfterTake, dropAt, staysPut, titleSize, trimOf, vampOf, pictureOf, playPos,
     targetNames, kindOf,
   };
   if (typeof module !== "undefined" && module.exports) module.exports = api;

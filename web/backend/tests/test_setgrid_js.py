@@ -93,7 +93,10 @@ _VALUES = {"title": ["Red Alert", "", "x" * 300], "emoji": ["🖖", " ", ""],
            "muted": [True, "off"], "gain_db": [-30, 3.3, 0], "fade_in": [0, 0.5, 12],
            "fade_out": [1, 0], "loop": [True, False, "on"], "hold": [True, "off"],
            "pausable": [True, False], "one_shot": ["yes", "no"],
-           "vamp": [[0.5, 1.75], "0.25,0.3", [1.1, 1.15], "off", None, [3, 1], "x", [0, 2.0004]]}
+           "vamp": [[0.5, 1.75], "0.25,0.3", [1.1, 1.15], "off", None, [3, 1], "x", [0, 2.0004]],
+           "picture": [f"media/{1:064x}.png", f"media/{2:064x}.jpg", "media/a.flac", "x", "off", None],
+           "picture_layer": ["overlay", "x"], "picture_fit": ["fit", "fill", None],
+           "picture_opacity": [0.5, "0.25", 7, "x"]}
 
 
 def _op(rng: random.Random, n: int) -> dict:
@@ -322,6 +325,31 @@ def test_the_vamp_that_plays_is_its_part_inside_the_trim():
         ["vampOf", {"vamp": [1, 2], "trim_end": 1.01}, 10],
         ["vampOf", {"vamp": "x"}, 10], ["vampOf", {}, 10],
     ]) == [[1, 2], [1.5, 2], [1, 1.25], [1, 1.5], None, None, None]
+
+
+@needs_frontend
+@needs_node
+def test_both_edit_a_picture_alike():
+    rng = random.Random(283)
+    fields = [f for f in _VALUES if f.startswith("picture")]
+    cases = []
+    for _ in range(40):
+        tile = {"file": "", "picture": "media/a.gif", "picture_fit": "later", "kept": 1}
+        ops = [{"op": "set", "tile": 0, "field": (f := rng.choice(["picture", *fields])),
+                "value": rng.choice(_VALUES[f])} for _ in range(8)]
+        cases.append({"manifest": {"sets": [{"name": "S", "tiles": [tile]}]}, "ops": ops})
+    assert _agree(cases) > 150
+
+
+@needs_frontend
+@needs_node
+def test_the_picture_that_is_drawn():
+    default = {"name": "a.png", "layer": "underlay", "fit": "fill", "opacity": 0.35}
+    assert _call([["pictureOf", t] for t in (
+        {}, {"picture": "/etc/a.png"}, {"picture": "media/a.png"},
+        {"picture": "media/a.png", "picture_layer": "overlay", "picture_fit": "fit", "picture_opacity": 3},
+        {"picture": "media/a.png", "picture_layer": "x", "picture_opacity": "x"})]) == [
+            None, None, default, {**default, "layer": "overlay", "fit": "fit", "opacity": 1}, default]
 
 
 @needs_frontend

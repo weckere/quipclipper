@@ -1486,6 +1486,12 @@ h3.set-label { margin-top: 0; }
 /* app.js setsFitTitles: the smallest size, and a word too long for the pad even at that. */
 .pad-title.tight { letter-spacing: -0.04em; }
 .pad-title.breaks { hyphens: auto; -webkit-hyphens: auto; }
+/* The pad's picture, under its title and flags, which get a halo of the pad's colour. */
+.pad-picture { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; pointer-events: none; }
+.pad-picture.fit { inset: 8px; width: calc(100% - 16px); height: calc(100% - 16px); object-fit: contain; }
+.pad-picture ~ * { position: relative; --halo: var(--pad); text-shadow: 1px 1px 1px var(--halo), -1px -1px 1px var(--halo), 1px -1px 1px var(--halo), -1px 1px 1px var(--halo), 0 0 3px var(--halo), 0 0 3px var(--halo), 0 0 5px var(--halo), 0 0 5px var(--halo); }
+.pad.action .pad-picture ~ * { --halo: var(--surface); }
+.pad-picture ~ .pad-progress { position: absolute; }
 .pad-flags { display: flex; flex-wrap: wrap; gap: 0.25rem; font-size: 0.68rem; font-weight: 600; }
 .pad-flags span { border: 1px solid currentColor; border-radius: var(--radius-pill); padding: 0 0.35rem; }
 .pad-progress { position: absolute; left: 0; bottom: 0; height: 4px; width: 0; background: currentColor; }
@@ -1513,6 +1519,12 @@ h3.set-label { margin-top: 0; }
 .trim-handle.marker { top: auto; height: 26px; z-index: 1; }
 .trim-handle.marker::before { left: 11px; width: 2px; background: var(--playhead); }
 .trim-handle.marker::after { content: ""; position: absolute; left: 12px; bottom: 0; border: 5px solid transparent; border-left: 8px solid var(--playhead); border-right: 0; }
+.pad-picture-box { min-width: 0; align-items: center; }
+.pad-picture-img { width: 4.5rem; height: 4.5rem; object-fit: contain; background: var(--sunken); border-radius: var(--radius-sm); }
+.pad-picture-buttons { display: flex; flex-wrap: wrap; gap: 0.4rem; }
+.pad-picture-form { width: 100%; }
+.pad-picture-form[hidden] { display: none; }
+.pad-picture-form select { min-width: 0; }
 .pad-markers { min-width: 0; }  /* a fieldset is else as wide as its inputs want: past a phone's edge */
 .pad-marker-list { list-style: none; margin: 0; padding: 0; width: 100%; display: flex; flex-direction: column; gap: 0.35rem; }
 .pad-marker-list:empty { display: none; }

@@ -944,7 +944,10 @@ changes are those of `quipclipper sets.edit` (the same operations, in `setgrid.j
 `pausable`, `one_shot`, `mode` (kept as LeadStinger's older builds read it), `vamp`
 (`[start, end]`, inside the trim and at least 0.05 s long, else LeadStinger drops it; a
 `trim_start` moved into it cuts it), `markers` (`[{"name", "at"}]`, `at` in seconds into
-the clip, in time order, each name once whatever its case) and, on a tile without a clip,
+the clip, in time order, each name once whatever its case), `picture` (`media/<sha256>.<ext>`, PNG, JPEG, GIF, WebP or
+BMP) with its `picture_layer` (`underlay` or `overlay`, to the waveform), `picture_fit` (`fill`
+or `fit`) and `picture_opacity` (0–1), all four written together and removed together as
+LeadStinger does, and, on a tile without a clip,
 `action` (`{"kind", "fade", "targets"}`: `kind` is `play`, `fade`, `stop`, `pause` or
 `play_on`, `fade` 0–60 seconds, and a target's `offset` 0–3600 seconds, left out at 0). An
 action tile's `targets` in the set itself are renumbered when tiles move. Every other field is sent

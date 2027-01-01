@@ -1227,6 +1227,12 @@ way LeadStinger arranges its own board, without a model of a tile:
   another set is named by id, never by place: the pad may have moved by the time of Save. The
   browser and `sets.edit` ask the server for the id first; `sets.edit` only once every
   operation is known to apply, and not in a dry run.
+- *A picture is LeadStinger's four fields* (D-205): `picture` and its layer, fit and opacity,
+  which it writes with every picture and never without one, so adding one writes its defaults,
+  replacing one keeps the settings and removing it takes all four. The browser decodes a file
+  before it uploads it, as LeadStinger does, so a damaged one never replaces a good one. The
+  board draws it under the title whichever its layer: the layer is relative to the waveform,
+  which these pads don't draw.
 - *Pads are dragged by pointer events.* The browser's own drag and drop never starts from a
   touch, so mouse, pen and finger share one path, and `setgrid.js` `dropAt` turns a point on
   the drawn board into a place (a pure function, tested under node). A mouse drags after a

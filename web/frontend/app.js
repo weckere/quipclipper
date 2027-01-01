@@ -8469,6 +8469,15 @@ new ResizeObserver(() => {
 
 function setsSlotLabel(r, a) { return `row ${r + 1}, slot ${a + 1}`; }
 
+const setsMediaUrl = (name) => `/api/sets/${encodeURIComponent(setEd.id)}/media/${encodeURIComponent(name)}`;
+
+/** The pad's picture as HTML for the board ("" without one). There is no waveform on these
+ *  pads, so under and over it look the same. */
+function setsPicture(tile) {
+  const p = SG.pictureOf(tile);
+  return p ? `<img class="pad-picture${p.fit === "fit" ? " fit" : ""}" alt="" loading="lazy" decoding="sync" style="opacity:${p.opacity}" src="${escapeHtml(setsMediaUrl(p.name))}" />` : "";
+}
+
 function setsPadCell(tile, i, r, a) {
   const color = SG.COLORS.includes(tile.color) ? tile.color : "blue";
   const selected = setEd.sel && setEd.sel.kind === "pad" && setEd.sel.tile === i;
@@ -8485,7 +8494,7 @@ function setsPadCell(tile, i, r, a) {
   cell.dataset.row = r;
   cell.dataset.at = a;
   cell.style.setProperty("--pad", SG.COLOR_FILL[color]);
-  cell.innerHTML = `<span class="pad-title">${tile.emoji ? `<span class="pad-emoji">${escapeHtml(tile.emoji)}</span> ` : ""}${escapeHtml(padName(tile, i))}</span>`
+  cell.innerHTML = setsPicture(tile) + `<span class="pad-title">${tile.emoji ? `<span class="pad-emoji">${escapeHtml(tile.emoji)}</span> ` : ""}${escapeHtml(padName(tile, i))}</span>`
     + ` <span class="pad-flags" aria-hidden="true">${flags.map((f) => `<span>${f}</span>`).join(" ")}</span>`
     + `<span class="pad-progress" aria-hidden="true"></span>`;
   if (setsAud.tile === i && setsAud.node) cell.classList.add("playing");
@@ -8963,7 +8972,8 @@ $("set-conflict-keep").onclick = () => { $("set-conflict").hidden = true; $("set
 // --- the inspector -----------------------------------------------------------------------
 
 const PAD_KNOWN = new Set(["file", "title", "emoji", "color", "mode", "hold", "pausable", "one_shot",
-  "loop", "volume", "muted", "gain_db", "fade_in", "fade_out", "trim_start", "trim_end", "vamp", "markers", "action", "hosted_id"]);
+  "loop", "volume", "muted", "gain_db", "fade_in", "fade_out", "trim_start", "trim_end", "vamp", "markers", "action", "hosted_id",
+  "picture", "picture_layer", "picture_fit", "picture_opacity"]);
 
 function setsInspector() {
   const sel = setEd.sel;
@@ -8984,6 +8994,7 @@ function setsInspector() {
   val("pad-gain", t.gain_db || 0);
   val("pad-fade-in", t.fade_in || 0);
   val("pad-fade-out", t.fade_out || 0);
+  setsPictureFields(t);
   setsOutputs();
   const press = SG.pressOf(t);
   $("pad-hold").checked = press.hold;
@@ -9010,6 +9021,49 @@ function setsInspector() {
   setsActionFields(t);
   setsWave(t);
 }
+
+function setsPictureFields(t) {
+  const p = SG.pictureOf(t), img = $("pad-picture-img");
+  const src = p ? setsMediaUrl(p.name) : "";
+  if ((img.getAttribute("src") || "") !== src) {
+    img.hidden = !p;
+    if (p) img.src = src; else img.removeAttribute("src");
+  }
+  $("pad-picture-pick").textContent = p ? "Replace picture…" : "Add picture…";
+  $("pad-picture-off").hidden = $("pad-picture-form").hidden = !p;
+  for (const [id, v] of [["pad-picture-fit", p && p.fit], ["pad-picture-layer", p && p.layer]]) {
+    if (p) $(id).value = v;
+    $(id).disabled = setEd.locked;
+  }
+  if (p && document.activeElement !== $("pad-picture-opacity")) $("pad-picture-opacity").value = p.opacity;
+}
+$("pad-picture-img").onerror = () => { $("pad-picture-img").hidden = true; };  // gone from the server, or damaged
+
+$("pad-picture").onchange = async (e) => {
+  const f = e.target.files[0];
+  e.target.value = "";
+  if (!f || !setEd.sel || setEd.sel.kind !== "pad") return;
+  const i = setEd.sel.tile, id = setEd.id, { file } = theSet().tiles[i];
+  if (!SG.PICTURE_EXTS.includes((f.name.split(".").pop() || "").toLowerCase())) {
+    setsError(`${f.name} isn't a picture LeadStinger opens (PNG, JPEG, GIF, WebP or BMP).`);
+    return;
+  }
+  try {
+    // One that can't be read never replaces a good one (LeadStinger's rule too).
+    (await createImageBitmap(f).catch(() => { throw new Error("it can't be read as a picture"); })).close();
+    const value = await setsUploadClip(f);
+    const t = setEd.id === id && theSet().tiles[i];
+    if (!t || t.file !== file) throw new Error("the pad moved while it uploaded; add it again");
+    if (setsDo({ op: "set", tile: i, field: "picture", value }, `picture of “${padName(t, i)}”`)) announce(`Picture on ${padName(t, i)}; Save to keep it.`);
+  } catch (err) {
+    setsError(`Couldn't use ${f.name}: ${err.message}`);
+  }
+};
+$("pad-picture-off").onclick = () => {
+  setsField("picture", null);
+  $("pad-picture").focus();
+  announce("Took the picture off. Undo brings it back.");
+};
 
 function setsVampFields(t, typed = false) {
   const vamp = Array.isArray(t.vamp) ? t.vamp : null;
@@ -9328,6 +9382,7 @@ function setsOutputs() {
   $("pad-volume-out").textContent = `${Math.round($("pad-volume").value * 100)}%`;
   const g = +$("pad-gain").value;
   $("pad-gain-out").textContent = `${g > 0 ? "+" : ""}${g.toFixed(1)} dB`;
+  $("pad-picture-opacity-out").textContent = `${Math.round($("pad-picture-opacity").value * 100)}%`;
   $("pad-fade-in-out").textContent = `${(+$("pad-fade-in").value).toFixed(1)} s`;
   $("pad-fade-out-out").textContent = `${(+$("pad-fade-out").value).toFixed(1)} s`;
 }
@@ -9353,7 +9408,8 @@ $("pad-colors").addEventListener("keydown", (e) => {
 
 const FIELD_WORDS = { title: "title", emoji: "emoji", color: "colour", trim_start: "trim start", trim_end: "trim end",
   volume: "volume", gain_db: "gain", fade_in: "fade in", fade_out: "fade out", hold: "hold", pausable: "pausable",
-  one_shot: "one shot", loop: "loop", muted: "muted", vamp: "vamp" };
+  one_shot: "one shot", loop: "loop", muted: "muted", vamp: "vamp", picture: "picture",
+  picture_fit: "picture fit", picture_layer: "picture layer", picture_opacity: "picture opacity" };
 
 function setsField(field, value) {
   if (!setEd.sel || setEd.sel.kind !== "pad") return;
@@ -9377,7 +9433,7 @@ function setsField(field, value) {
   }
 }
 
-for (const n of $("pad-form").querySelectorAll("input[data-field]")) {
+for (const n of $("pad-form").querySelectorAll("input[data-field], select[data-field]")) {
   const field = n.dataset.field;
   if (n.type === "checkbox") n.addEventListener("change", () => setsField(field, n.checked));
   else if (n.type === "range") {
@@ -9537,7 +9593,7 @@ function setsAudioCtx() {
 function setsBuffer(file) {
   const name = file.replace(/^media\//, "");
   if (!setsBuffers.has(name)) {
-    const p = apiFetch(`/api/sets/${encodeURIComponent(setEd.id)}/media/${encodeURIComponent(name)}`)
+    const p = apiFetch(setsMediaUrl(name))
       .then((r) => { if (!r.ok) throw new Error(`${r.status}`); return r.arrayBuffer(); })
       .then((data) => setsAudioCtx().decodeAudioData(data));
     p.catch(() => setsBuffers.delete(name));

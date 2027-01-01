@@ -257,6 +257,28 @@ def test_moving_the_trims_start_cuts_a_vamp_leadstinger_would_drop():
     assert set_on(odd, "trim_start", 1.5)["vamp"] == {"future": 1}
 
 
+PNG, GIF = f"media/{1:064x}.png", f"media/{2:064x}.gif"
+
+
+def test_a_picture_comes_and_goes_with_its_settings():
+    new = {"picture": PNG, "picture_layer": "underlay", "picture_fit": "fill", "picture_opacity": 0.35}
+    got = set_on(one_tile(kept=1), "picture", PNG)
+    assert {k: got.get(k) for k in new} == new and got["kept"] == 1
+    m = one_tile(**{**new, "picture_fit": "fit", "picture_opacity": 0.8, "picture_layer": "later"})
+    got = set_on(m, "picture", GIF)   # another one keeps how it is drawn, unknown words too
+    assert [got[k] for k in new] == [GIF, "later", "fit", 0.8]
+    assert set_on(m, "picture_layer", "overlay")["picture_layer"] == "overlay"
+    assert set_on(m, "picture_opacity", "2")["picture_opacity"] == 1
+    for off in (None, "", "off"):
+        assert not [k for k in set_on(m, "picture", off) if k.startswith("picture")]
+    for field, bad in (("picture", f"media/{1:064x}.flac"), ("picture", "/tmp/a.png"), ("picture", 3),
+                       ("picture_fit", "stretch"), ("picture_layer", None), ("picture_opacity", "x")):
+        with pytest.raises(se.EditError):
+            set_on(m, field, bad)
+    with pytest.raises(se.EditError):
+        set_on(one_tile(), "picture_fit", "fit")   # LeadStinger writes none without a picture
+
+
 def marker(m: dict, **op) -> list[dict]:
     """Tile 0's markers after one marker operation."""
     return se.apply(m, {"op": "marker", "tile": 0, **op})["sets"][0]["tiles"][0].get("markers")

@@ -422,6 +422,19 @@
                 <label class="checkbox-label" title="Play the trimmed part over and over until stopped"><input id="pad-loop" type="checkbox" data-field="loop" data-action="sets.edit" /> Loop</label>
                 <label class="checkbox-label" title="Plays silently, keeping its volume"><input id="pad-muted" type="checkbox" data-field="muted" data-action="sets.edit" /> Muted</label>
               </fieldset>
+              <fieldset class="pad-options pad-picture-box">
+                <legend>Picture</legend>
+                <img id="pad-picture-img" class="pad-picture-img" alt="The pad's picture" hidden />
+                <div class="pad-picture-buttons">
+                  <label class="btn ghost" title="Show a picture or icon on the pad (PNG, JPEG, GIF, WebP or BMP)"><span id="pad-picture-pick">Add picture…</span><input id="pad-picture" type="file" accept=".png,.jpg,.jpeg,.gif,.webp,.bmp" data-action="sets.add-media sets.edit" class="visually-hidden" /></label>
+                  <button type="button" id="pad-picture-off" class="btn ghost pad-edit" data-action="sets.edit" title="Take the picture off this pad (Undo brings it back)">Remove picture</button>
+                </div>
+                <div id="pad-picture-form" class="pad-grid pad-picture-form">
+                  <label for="pad-picture-fit">Fit</label><select id="pad-picture-fit" data-field="picture_fit" data-action="sets.edit" title="Cover the whole pad, cropping the picture, or show all of it (good for icons)"><option value="fill">Fill the pad</option><option value="fit">Show all of it</option></select>
+                  <label for="pad-picture-layer">Layer</label><select id="pad-picture-layer" data-field="picture_layer" data-action="sets.edit" title="Where LeadStinger draws it: behind or over the pad's waveform; the title stays on top"><option value="underlay">Under waveform</option><option value="overlay">Over waveform</option></select>
+                  <label for="pad-picture-opacity">Opacity <output id="pad-picture-opacity-out"></output></label><input id="pad-picture-opacity" type="range" min="0" max="1" step="0.01" data-field="picture_opacity" data-action="sets.edit" title="How solid the picture is" />
+                </div>
+              </fieldset>
               <fieldset class="pad-options pad-vamp audio-only">
                 <legend>Vamp</legend>
                 <label class="checkbox-label" title="Loop a section of the clip until the next press lets it go, then play on to the end"><input id="pad-vamp" type="checkbox" data-action="sets.edit" /> Loop a section until let go</label>

@@ -444,6 +444,12 @@ narrow pad, so its longest word fits on one line.
   **Loop** and **Muted**. **Replace clip…** gives the pad another audio file and keeps the
   rest; **Remove pad** takes it out. **Add pads…** adds one pad for each audio file you pick
   (FLAC, WAV, AIFF, Ogg, MP3, M4A), at the end of the set.
+- **Picture.** **Add picture…** shows a picture or an icon on the pad (PNG, JPEG, GIF, WebP or
+  BMP), **Replace picture…** swaps it and keeps its settings, **Remove picture** takes it off.
+  **Fit** covers the whole pad or shows all of the picture (good for icons), **Opacity** says how
+  solid it is (35% at first), and **Layer** whether LeadStinger draws it under or over the pad's
+  waveform; the board here has no waveform on its pads, so both look the same. Cover art inside a
+  clip isn't a picture of the pad: LeadStinger shows it by itself on a pad without one.
 - **Vamp.** A section that loops until the pad is pressed again, then plays on to the end.
   Tick **Loop a section until let go**: it starts as the middle third of what plays; drag the
   violet handles at the top of the waveform, use the arrow keys on them, or type its start and
@@ -469,7 +475,7 @@ narrow pad, so its longest word fits on one line.
   fades, looping when it loops. Play again to stop. A vamp loops until **Play on**, beside its
   times, lets it go.
 - **Everything else is kept.** Settings the editor doesn't show (hotkeys, cues and
-  subtitles, outputs and sends, OSC and MIDI messages, pictures, notes
+  subtitles, outputs and sends, OSC and MIDI messages, notes
   and any field a newer LeadStinger adds) go back exactly as they were; the inspector lists
   the ones a pad has. Change them in LeadStinger. An action pad that targets other pads keeps
   pointing at the same pads when you move them, also when they are in another set kept here.
@@ -510,7 +516,9 @@ new last row); a place is counted with the moved pad already taken out of its sl
 `blank ROW:SLOT` and `unblank ROW:SLOT` add and remove blank slots, `remove TILE` removes a
 pad, `set TILE FIELD=VALUE` sets `title`, `emoji`, `color`, `trim_start`, `trim_end` (empty:
 the clip's end), `volume` (0–1), `muted`, `gain_db`, `fade_in`, `fade_out`, `loop`, `hold`,
-`pausable` or `one_shot` (on/off), or `vamp` (`START,END` in seconds, or `off`), `add` and `file` name a clip
+`pausable` or `one_shot` (on/off), `vamp` (`START,END` in seconds, or `off`), `picture` (a
+file `sets.add-media` uploaded, or `off`), `picture_fit` (`fill` or `fit`), `picture_layer`
+(`underlay` or `overlay`) or `picture_opacity` (0–1), `add` and `file` name a clip
 `sets.add-media` uploaded, and `name NAME` renames the set. `marker TILE add SECONDS [NAME]`
 adds a marker, `marker TILE set N at=SECONDS` (or `name=NAME`) changes marker N, and
 `marker TILE remove N` removes it; markers count from 0 in time order.

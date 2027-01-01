@@ -40,11 +40,18 @@ ACTION_KINDS = ("play", "fade", "stop", "pause", "play_on")
 ACTION_FADE = 3.0     # seconds a new action fades over, LeadStinger's default
 ACTION_FADE_MAX = 60.0
 OFFSET_MAX = 3600.0   # seconds after the trigger that a group plays a target
+# The pictures LeadStinger opens, and how it draws one: under or over the waveform, filling
+# the pad or whole inside it, and how solid. Each with its default first.
+PICTURE_EXTS = ("png", "jpg", "jpeg", "gif", "webp", "bmp")
+PICTURE_LAYERS = ("underlay", "overlay")
+PICTURE_FITS = ("fill", "fit")
+PICTURE_OPACITY = 0.35
 
 # The tile fields the editor changes, and what each takes. Each is written the way
 # LeadStinger writes it: a field at its default is left out.
 FIELDS = ("title", "emoji", "color", "trim_start", "trim_end", "volume", "muted", "gain_db",
-          "fade_in", "fade_out", "loop", "hold", "pausable", "one_shot", "vamp")
+          "fade_in", "fade_out", "loop", "hold", "pausable", "one_shot", "vamp",
+          "picture", "picture_layer", "picture_fit", "picture_opacity")
 
 
 class EditError(ValueError):
@@ -297,6 +304,33 @@ def _trim_vamp(tile: dict) -> None:
             del tile["vamp"]
 
 
+def _set_picture(tile: dict, field: str, value: Any) -> None:
+    """The picture on the pad, ``media/<sha256>.<ext>``, and how it is drawn. LeadStinger
+    writes the three settings with every picture and none without one."""
+    if field == "picture":
+        if value in (None, "", "off"):
+            for k in ("picture", "picture_layer", "picture_fit", "picture_opacity"):
+                tile.pop(k, None)
+            return
+        if _media(value, "picture").rpartition(".")[2] not in PICTURE_EXTS:
+            raise EditError(f"a picture is a file of type {', '.join(PICTURE_EXTS)}, not {value!r}")
+        tile["picture"] = value
+        for k, default in (("picture_layer", PICTURE_LAYERS[0]), ("picture_fit", PICTURE_FITS[0]),
+                           ("picture_opacity", PICTURE_OPACITY)):
+            if tile.get(k) is None:
+                tile[k] = default
+        return
+    if not tile.get("picture"):
+        raise EditError("the tile has no picture")
+    if field == "picture_opacity":
+        tile[field] = _num(value, 0, 1, field)
+        return
+    words = PICTURE_LAYERS if field == "picture_layer" else PICTURE_FITS
+    if value not in words:
+        raise EditError(f"{field} must be {' or '.join(words)}, not {value!r}")
+    tile[field] = value
+
+
 def set_field(tile: dict, field: str, value: Any) -> None:
     """Change one of :data:`FIELDS` on ``tile``, written as LeadStinger writes it."""
     if field == "title":
@@ -347,6 +381,8 @@ def set_field(tile: dict, field: str, value: Any) -> None:
         _set_press(tile, press)
     elif field == "vamp":
         _set_vamp(tile, value)
+    elif field in ("picture", "picture_layer", "picture_fit", "picture_opacity"):
+        _set_picture(tile, field, value)
     else:
         raise EditError(f"the editor doesn't change {field!r}; one of: {', '.join(FIELDS)}")
     if field in ("trim_start", "trim_end"):
@@ -632,9 +668,9 @@ def _index(v, name: str) -> int:
     return v
 
 
-def _media(v) -> str:
+def _media(v, name: str = "file") -> str:
     if not isinstance(v, str) or not v.startswith("media/"):
-        raise EditError(f"file must name media/<sha256>.<ext> (sets.add-media), not {v!r}")
+        raise EditError(f"{name} must name media/<sha256>.<ext> (sets.add-media), not {v!r}")
     return v
 
 
@@ -651,7 +687,10 @@ remove TILE
 set TILE FIELD=VALUE      FIELD one of title, emoji, color, trim_start, trim_end (empty:
                           the clip's end), volume (0-1), muted, gain_db (+-24), fade_in,
                           fade_out (0-10 s), loop, hold, pausable, one_shot (on/off),
-                          vamp (START,END seconds into the clip, or off)
+                          vamp (START,END seconds into the clip, or off), picture
+                          (media/SHA.EXT, sets.add-media first, or off), picture_layer
+                          (underlay or overlay), picture_fit (fill or fit),
+                          picture_opacity (0-1)
 marker TILE add SECONDS [NAME]    a named point to jump to, in seconds into the clip
 marker TILE set N at=SECONDS      move marker N (they are in time order), or name=NAME
 marker TILE remove N
