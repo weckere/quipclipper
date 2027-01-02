@@ -271,7 +271,8 @@ Matches under 60 are left out (`--min-score` in the CLI, `min_score` in the API)
   selected**, and the **Send to LeadStinger** toggle beside it. **Options** opens the
   batch options: Video / Audio only, Split channels (pick the channel groups), Exact,
   Burn in subtitles (with its [Text size and Position](#burned-in-subtitles)),
-  [Crop](#cropping), Format and the Name template.
+  [Crop](#cropping), [Resolution and Quality](#resolution-quality-and-size) (while Exact is
+  on), Format and the Name template.
 
 ### The workspace
 
@@ -1108,6 +1109,9 @@ quipclipper clip.estimate episode.mkv --start 61 --end 64 --resolution 720p
 - Both are for clips that are re-encoded. In the web app they show while **Exact** is on; on
   the CLI they can't be combined with `--lossless`, and `clip.batch` re-encodes when one is
   given. A GIF is always 480 pixels wide and takes neither.
+- The batch options of the search results and the bookmarks have both too, for every clip of
+  the batch, but don't say how large the clips will be. `clip.batch` takes `--resolution` and
+  `--quality`.
 
 ### Still frames
 

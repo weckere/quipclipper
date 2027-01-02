@@ -258,7 +258,7 @@ def _run_page(names: tuple[str, ...], script: str):
 @needs_frontend
 @needs_node
 def test_a_batch_sends_its_crop_with_video_only():
-    got = _run_page(("batchOptions", "updateBatchSummary"), """
+    got = _run_page(("batchEncode", "batchOptions", "updateBatchSummary"), """
       $("bm-batch-crop").value = "9:16"; $("bm-batch-exact").checked = true;
       $("bm-batch-format").value = "lossless";
       const seen = () => { updateBatchSummary("bm"); const o = batchOptions("bm");

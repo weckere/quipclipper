@@ -191,11 +191,12 @@ def test_clip_sends_them(run):
 @needs_frontend
 def test_the_controls_offer_what_the_server_takes():
     html = (FRONTEND / "index.html").read_text()
-    for control, names, default in (("clip-resolution", RESOLUTIONS, "original"),
-                                    ("clip-quality", QUALITIES, "balanced")):
-        select = re.search(rf'<select id="{control}">.*?</select>', html, re.S).group(0)
-        assert re.findall(r'value="([^"]*)"', select) == list(names)
-        assert f'<option value="{default}" selected>' in select
+    for bar in ("clip-", "search-batch-", "bm-batch-"):  # the workspace and the batch bars
+        for control, names, default in (("resolution", RESOLUTIONS, "original"),
+                                        ("quality", QUALITIES, "balanced")):
+            select = re.search(rf'<select id="{bar}{control}">.*?</select>', html, re.S).group(0)
+            assert re.findall(r'value="([^"]*)"', select) == list(names)
+            assert f'<option value="{default}" selected>' in select
     assert "...encodeBody() } : {})" in _function("makeClip")
     assert "...encodeBody({ still: true })" in _function("saveStill")
     assert "encodeDraw();" in _function("wfOnSelection")
@@ -259,3 +260,55 @@ def test_the_size_is_asked_for_once_things_settle_and_an_old_answer_is_dropped()
             "/api/clip/estimate?path=%2Fm%2Fa+b.mkv&start=1&end=4&before=0&after=0"
             "&quality=compact&audio_tracks=1"],
         "about 2 MB, 1280×720", "", ["", False], True]
+
+
+_BATCH = ("batchBurnLook", "batchEncode", "batchOptions", "updateBatchSummary", "wireExactLock",
+          "wireBatchBar")
+
+
+@needs_frontend
+@needs_node
+@pytest.mark.parametrize("bar", ["search", "bm"])
+def test_a_batch_sends_its_resolution_and_quality_with_a_re_encode_only(bar):
+    got = _run_page(_BATCH, f"""
+      const c = (name) => $("{bar}-batch-" + name);
+      c("burn").type = "checkbox"; c("burn-size").value = "normal"; c("burn-position").value = "bottom";
+      c("resolution").value = "original"; c("quality").value = "balanced"; c("format").value = "lossless";
+      wireBatchBar("{bar}");
+      const seen = () => {{ updateBatchSummary("{bar}"); const o = batchOptions("{bar}");
+        const chips = [...c("summary").innerHTML.matchAll(/>([^<]+)</g)].map((m) => m[1]);
+        return [c("encode").hidden, o.lossless, o.resolution ?? null, o.quality ?? null,
+                chips.filter((t) => /^(\\d+p|Quality .*)$/.test(t)).join(", ")]; }};
+      const steps = [seen()];
+      const step = (name, to) => {{ c(name).change(to); steps.push(seen()); }};
+      step("exact", {{ checked: true }});
+      step("resolution", {{ value: "720p" }});
+      step("quality", {{ value: "compact" }});
+      step("audio", {{ checked: true }});
+      step("audio", {{ checked: false }});
+      step("exact", {{ checked: false }});
+      step("crop", {{ value: "9:16" }});
+      step("crop", {{ value: "" }});
+      step("burn", {{ checked: true }});
+      step("burn", {{ checked: false }});
+      return steps;""")
+    both = [False, False, "720p", "compact", "720p, Quality compact"]
+    neither = [True, True, None, None, ""]
+    assert got == [
+        neither,
+        [False, False, None, None, ""],  # the usual isn't sent
+        [False, False, "720p", None, "720p"],
+        both,
+        neither,  # Audio only
+        both,
+        neither,  # a stream copy: the server refuses them
+        both, neither,  # Crop turns Exact on, and back off
+        both, neither]  # so does Burn in subtitles
+
+
+@needs_frontend
+@needs_node
+def test_the_clips_bar_has_neither():
+    got = _run_page(_BATCH, """
+      wireBatchBar("clips"); updateBatchSummary("clips"); return batchOptions("clips");""")
+    assert not {"resolution", "quality"} & got.keys()

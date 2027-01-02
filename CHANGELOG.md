@@ -56,6 +56,10 @@ Every commit on `dev` that changes behaviour adds a line under **Unreleased**;
   options of the search results and of the bookmarks have **Text size** (small, normal, large)
   and **Position** (bottom, top) too, for every clip of the batch, as `clip.batch --burn-size`
   and `--burn-position` do.
+- **Choose a batch's resolution and quality.** While **Exact** is on, the batch options of the
+  search results and of the bookmarks have **Resolution** (original, 1080p, 720p) and
+  **Quality** (compact, balanced, sharp) too, for every clip of the batch, as `clip.batch
+  --resolution` and `--quality` do.
 
 ### Machine transcription (M21)
 

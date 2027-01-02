@@ -6555,13 +6555,15 @@ function wireBatchBar(prefix) {
   // Split channels is a sub-option of Audio only (same as the clip panel):
   // enabled only when Audio only is checked, forced off otherwise. The channel
   // picker shows only while splitting.
-  // Burn in subtitles and Crop are not in the clips bar. The size and position of the
-  // burned-in lines show only while there will be some.
-  const burn = $(`${prefix}-batch-burn`), crop = $(`${prefix}-batch-crop`);
+  // Exact, Burn in subtitles and Crop are not in the clips bar. The size and position of the
+  // burned-in lines show only while there will be some, Resolution and Quality only while the
+  // video is re-encoded.
+  const exact = $(`${prefix}-batch-exact`), burn = $(`${prefix}-batch-burn`), crop = $(`${prefix}-batch-crop`);
   const applyGuard = () => {
     const audioOnly = $(`${prefix}-batch-audio`).checked;
     if (crop) crop.disabled = audioOnly;
     if (burn) $(`${prefix}-batch-burn-look`).hidden = audioOnly || !burn.checked;
+    if (exact) $(`${prefix}-batch-encode`).hidden = audioOnly || !exact.checked;
     const split = $(`${prefix}-batch-split`);
     split.disabled = !audioOnly;
     if (!audioOnly) split.checked = false;
@@ -6571,8 +6573,9 @@ function wireBatchBar(prefix) {
   $(`${prefix}-batch-audio`).onchange = applyGuard;
   $(`${prefix}-batch-split`).onchange = applyGuard;
   if (burn) {
-    burn.onchange = applyGuard;
     wireExactLock(`${prefix}-batch-exact`, `${prefix}-batch-burn`, `${prefix}-batch-crop`);
+    // After the lock, which may have just switched Exact.
+    [exact, burn, crop].forEach((el) => el.addEventListener("change", applyGuard));
   }
   applyGuard();  // set initial disabled state
 
@@ -6595,7 +6598,8 @@ function updateBatchSummary(prefix) {
   if ($(`${prefix}-batch-audio`).checked) chips.push("Audio only");
   if ($(`${prefix}-batch-split`).checked) chips.push("Split channels");
   const exact = $(`${prefix}-batch-exact`);
-  if (exact && !$(`${prefix}-batch-audio`).checked && exact.checked) chips.push("Exact");
+  const reencode = exact && !$(`${prefix}-batch-audio`).checked && exact.checked;
+  if (reencode) chips.push("Exact");
   const burn = $(`${prefix}-batch-burn`);
   if (burn && !$(`${prefix}-batch-audio`).checked && burn.checked) {
     chips.push("Subtitles burned in");
@@ -6604,6 +6608,11 @@ function updateBatchSummary(prefix) {
   }
   const crop = $(`${prefix}-batch-crop`);
   if (crop && !$(`${prefix}-batch-audio`).checked && crop.value) chips.push(`Crop ${crop.value}`);
+  if (reencode) {
+    const { resolution, quality } = batchEncode(prefix);
+    if (resolution) chips.push(resolution);
+    if (quality) chips.push(`Quality ${quality}`);
+  }
   const fmt = $(`${prefix}-batch-format`);
   chips.push(fmt.options[fmt.selectedIndex].text);
   const tpl = $(`${prefix}-batch-template`).value.trim();
@@ -6621,6 +6630,16 @@ function batchBurnLook(prefix) {
   return {
     burn_size: size !== "normal" ? size : undefined,
     burn_position: position !== "bottom" ? position : undefined,
+  };
+}
+
+/** A bar's resolution and quality, where they differ from the usual (as the workspace sends
+ *  them). Only for a re-encode: the server refuses them with `lossless`. */
+function batchEncode(prefix) {
+  const resolution = $(`${prefix}-batch-resolution`).value, quality = $(`${prefix}-batch-quality`).value;
+  return {
+    resolution: resolution !== "original" ? resolution : undefined,
+    quality: quality !== "balanced" ? quality : undefined,
   };
 }
 
@@ -6656,6 +6675,7 @@ function batchOptions(prefix) {
     ...(burn ? batchBurnLook(prefix) : {}),  // refused without burn_subs
     // A shape only, in the middle of the picture (crop_at's default): there is no box to drag.
     crop: cropEl != null && kind === "video" && cropEl.value ? cropEl.value : undefined,
+    ...(reencodeVideo ? batchEncode(prefix) : {}),
     split_channels: split,
     split_groups: splitGroups,
     split_format: fmt === "lossless" ? "wav" : fmt,

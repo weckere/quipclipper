@@ -264,6 +264,22 @@
               <option value="16:9">16:9</option>
             </select>
           </label>
+          <span id="search-batch-encode" class="batch-encode" hidden>
+            <label title="Make the picture of every clip in the batch smaller: it fits 1920×1080 or 1280×720 (upright for a tall picture). A smaller picture is never enlarged.">Resolution
+              <select id="search-batch-resolution">
+                <option value="original" selected>Original</option>
+                <option value="1080p">1080p</option>
+                <option value="720p">720p</option>
+              </select>
+            </label>
+            <label title="How finely the video of every clip in the batch is encoded: Compact is about half the size of Balanced, Sharp about twice.">Quality
+              <select id="search-batch-quality">
+                <option value="compact">Compact</option>
+                <option value="balanced" selected>Balanced</option>
+                <option value="sharp">Sharp</option>
+              </select>
+            </label>
+          </span>
           <label>Format
             <select id="search-batch-format" title="Passthrough keeps the source's own streams (no re-encode); FLAC and WAV are lossless audio">
               <option value="lossless" selected>Passthrough</option>
@@ -365,6 +381,22 @@
               <option value="16:9">16:9</option>
             </select>
           </label>
+          <span id="bm-batch-encode" class="batch-encode" hidden>
+            <label title="Make the picture of every clip in the batch smaller: it fits 1920×1080 or 1280×720 (upright for a tall picture). A smaller picture is never enlarged.">Resolution
+              <select id="bm-batch-resolution">
+                <option value="original" selected>Original</option>
+                <option value="1080p">1080p</option>
+                <option value="720p">720p</option>
+              </select>
+            </label>
+            <label title="How finely the video of every clip in the batch is encoded: Compact is about half the size of Balanced, Sharp about twice.">Quality
+              <select id="bm-batch-quality">
+                <option value="compact">Compact</option>
+                <option value="balanced" selected>Balanced</option>
+                <option value="sharp">Sharp</option>
+              </select>
+            </label>
+          </span>
           <label>Format
             <select id="bm-batch-format" title="Passthrough keeps the source's own streams (no re-encode); FLAC and WAV are lossless audio">
               <option value="lossless" selected>Passthrough</option>

@@ -208,7 +208,7 @@ def test_the_controls():
     assert "burnDraw();" in _function("loadScript")
 
 
-_BATCH = ("batchBurnLook", "batchOptions", "updateBatchSummary", "wireExactLock", "wireBatchBar")
+_BATCH = ("batchBurnLook", "batchEncode", "batchOptions", "updateBatchSummary", "wireExactLock", "wireBatchBar")
 
 
 @needs_frontend
