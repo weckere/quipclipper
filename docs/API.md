@@ -1148,7 +1148,7 @@ Design and security: [DESIGN_NOTES.md §18](DESIGN_NOTES.md#18-the-web-app-one-e
   `{"request": null}`. A poll whose connection closes ends at once and collects nothing.
 - A request: `{"id", "path", "at", "subtitles", "track", "from"}`. `path` is the file's
   path on the server, under the media roots; `at` seconds into the file; `subtitles` a
-  lower-case language code or `null`; `track` the embedded subtitle track (`s:N`) the line
+  lower-case [language tag](#language-codes) (`eng`, `pt-br`) or `null`; `track` the embedded subtitle track (`s:N`) the line
   was found in (a search hit's `track`), or `null`; `from` who sent it ("LineFinder on iPhone", or the person's
   tailnet name or "QuipClipper" from the web UI). No link and no token: the app gets its
   own with `GET /api/media/link?path=<path>&subtitles=<subtitles>&track=<track>` (its
@@ -1165,9 +1165,10 @@ now. It is `false` in the moment between two polls and for the 45 s an app stays
 its last one, so a sender may still try such a target: the send waits for its next poll.
 
 `POST /api/play/targets/{id}` takes `POST /api/jellyfin/play`'s fields less `session`:
-`path` (a file under the media roots), `at` (seconds, `≥ 0`, default `0`), `subtitles` (2 to 8 letters or `-`, sent lower-case), `track` (`≥ 0`). The path is
+`path` (a file under the media roots), `at` (seconds, `≥ 0`, default `0`), `subtitles` (a [language tag](#language-codes), sent lower-case), `track` (`≥ 0`). The path is
 checked before anything is queued: `403` outside the media roots, `404` not a file, `400`
-for a YouTube item or audiobook chapter, `422` a bad field. Then:
+for a YouTube item, an audiobook chapter or a `subtitles` that is no language tag, `422`
+another bad field. Then:
 
 - `404` no such target (never listed, stopped listening, or revoked).
 - The request waits up to 10 s for the target's poll to collect it; if none does, `409`
@@ -1262,22 +1263,25 @@ starts.
 **Subtitles on play (M27).** Add `"subtitles": "eng"` (any [code of the
 language](#language-codes): `es` finds the stream Jellyfin lists as `spa`) to turn that language's
 subtitles on once the file plays, and `"track": 3` to name the embedded subtitle track
-(`s:N`: a search hit's [`track`](#where-a-line-came-from)) the line was found in. Without
-`subtitles` nothing changes. With it, the server first waits, up to 15 s (asking every 0.5
+(`s:N`: a search hit's [`track`](#where-a-line-came-from)) the line was found in. A tag with
+a region or script (`pt-BR`, `zh-Hant`, `es-419`) turns on that one, or another of the language
+when the file has none of it. Without `subtitles` nothing changes. With it, the server first waits, up to 15 s (asking every 0.5
 s), until the client is really playing the file. After a play, the file must be its
 now-playing item, not paused, with a position that has moved between two looks, and it must
 have gone on playing for 2 s since. A client lists the file at once, and reports a moving
 position a little before its player has the file's tracks; a subtitle command then fails,
 and Jellyfin for Android TV turns subtitles off over it. After a seek it only has to list
 the file. If a full stream in that language (not forced-only, nor of another region: `pt-PT` for
-`pt-BR`) is already on
-(`PlayState.SubtitleStreamIndex`), nothing is sent. Otherwise the server sends Jellyfin's
+`pt-BR`) is already on (`PlayState.SubtitleStreamIndex`), nothing is sent, unless the region
+or script was asked for, the file has it, and the stream that is on doesn't say it is that one
+(`por` for `pt-BR`). Otherwise the server sends Jellyfin's
 `SetSubtitleStreamIndex` general command (`POST /Sessions/{id}/Command`) with the stream's
 Jellyfin `Index` in the media source that is playing. It then waits up to 4 s for the client
 to report that stream on, and sends the command again if it doesn't, three times at most.
 The stream is, in order: the `track`'s (the N-th embedded subtitle stream) when it is in
 that language or untagged; else, with no `track`, the subtitle file next to the media in
-that language (`find_sidecar`, matched to Jellyfin's external stream by file name); else the
+that language (`find_sidecar`, matched to Jellyfin's external stream by file name, whatever
+language Jellyfin gives it); else the
 language's best stream by the ranking search uses to pick a file's track (`best_track`: text
 above image, full dialogue above SDH above commentary, ties to the first), never a
 forced-only one, so play turns on the subtitles search read. The reply then carries:
@@ -1303,15 +1307,15 @@ was chosen). Subtitles never fail the play. When they can't be set, `set` is fal
 The longest a play with subtitles takes is about 23 s: a client that starts late gets fewer
 commands. `note` is also set, with `set`
 true, when the `track` named wasn't in that language and the language's best one was
-used. A `subtitles` that isn't 2-8 letters or
-hyphens is a 422.
+used. A `subtitles` that isn't a [language tag](#language-codes) is a 400, and nothing is
+played.
 
 **What the web UI's Play on… sends**, here and to a play target, for a line found in:
 
 | The line's `source` | `track` | `subtitles` |
 |---|---|---|
 | `embedded` | the hit's | the track's language (`subtitle_tracks` in `GET /api/items`), else the server's first (`QC_SUBTITLE_LANGS`) |
-| `sidecar` | | the language in the file's name (`movie.de.srt`: `de`), else the server's first |
+| `sidecar` | | the language in the file's name, with its script and region (`movie.de.srt`: `de`, `movie.pt-BR.srt`: `pt-br`), else the server's first |
 | `machine` | | neither is sent: the line is in none of the file's subtitles, so the player's own choice stands |
 | none given | | the server's first |
 
@@ -1327,6 +1331,12 @@ Jellyfin: `de`, `deu` and `ger` are one language, and so are `zh`, `zho`, `chi` 
 and region or script subtags don't count (`pt-BR` finds `por`); when several subtitles are in
 the language, the region or script asked for comes first. Every language with a two-letter code
 is known. A tag that isn't (`english`, `tlh`) matches when either one starts with the other.
+
+`subtitles` (`POST /api/jellyfin/play`, `POST /api/play/targets/{id}`, `GET /api/media/link`)
+takes a tag written as BCP 47 writes one, in any case: a language, then a script, a region (two
+letters or three digits) and variants if need be, joined by hyphens, at most 35 characters:
+`es`, `spa`, `pt-BR`, `zh-Hant-TW`, `es-419`. Anything else (`e n`, `pt_BR`, `es-41`) is a `400`
+that says so. Whether the language exists isn't checked.
 
 ### Titles and artwork (Jellyfin)
 | Method | Path | Purpose |

@@ -785,6 +785,12 @@ table holds every language with an ISO 639-1 code, with its 639-2/T, 639-2/B and
   `ger` in 10.10 and `deu` from 10.11, and `.pt-BR.srt` `pob`, then `pt-br`. An embedded track keeps
   the file's own tag. So a request can't be translated into "Jellyfin's code".
 - *The web page has no table.* It sends the code it finds and the server compares.
+- *A line's region goes along* (D-211). For a line found in `movie.pt-BR.srt`, Play on… sends
+  `pt-br`, not `pt`, which a `movie.pt-PT.srt` beside it fits as well. The server finds the file
+  again from the tag and matches Jellyfin's stream by file name, so it doesn't matter what Jellyfin
+  calls it. Asked for a region, it also replaces a stream of the language that is already on but
+  doesn't name that region; asked for a plain `pt`, it leaves any Portuguese on. Rejected: sending
+  the sidecar's name, a field that play targets and media links would need too.
 
 Rejected: a language package (pycountry, langcodes), a dependency for a list that hardly changes.
 

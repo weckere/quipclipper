@@ -23,7 +23,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable
 
-from quipclipper.languages import lang_matches, region_gap
+from quipclipper.languages import lang_matches, names_region, region_gap
 from quipclipper.subtitles import (
     _FORCED_RE, IMAGE_SUBTITLE_CODECS, SubtitleTrack, best_track,
 )
@@ -398,10 +398,12 @@ def supported_commands(s: dict) -> list[str]:
 
 
 def pick_subtitle(streams: list[dict], lang: str, *, track: int | None = None,
-                  sidecar: str | None = None) -> tuple[dict | None, str]:
+                  sidecar: str | None = None, sidecar_lang: str | None = None
+                  ) -> tuple[dict | None, str]:
     """The subtitle stream to turn on and how it was chosen: ``track`` (the line's
     embedded track s:N, the N-th embedded subtitle stream), else ``sidecar`` (the line's
-    subtitle file, by name), when that stream is in ``lang`` (or untagged); else the
+    subtitle file, by name), when that stream is in ``lang`` (or untagged; for a file, its
+    name's own language, ``sidecar_lang``, will do, whatever Jellyfin calls it); else the
     stream in ``lang`` search's ``best_track`` ranks first, never a forced-only one.
     (None, why) when there is none."""
     subs = sorted((m for m in streams if isinstance(m, dict) and m.get("Type") == "Subtitle"
@@ -420,7 +422,7 @@ def pick_subtitle(streams: list[dict], lang: str, *, track: int | None = None,
         for m in subs:
             path = str(m.get("Path") or "")
             if m.get("IsExternal") and path.replace("\\", "/").rsplit("/", 1)[-1].casefold() == name \
-                    and fits(m):
+                    and (fits(m) or lang_matches(sidecar_lang, lang)):
                 return m, "sidecar"
     # The language's best stream by search's own ranking (best_track: text above image,
     # full dialogue above SDH above commentary), so play turns on what search would read.
@@ -529,11 +531,12 @@ def _is_full(stream: dict | None, lang: str) -> bool:
 
 def turn_on_subtitles(client: JellyfinClient, target: dict, item_id: str, lang: str, *,
                       command: str = "play", track: int | None = None,
-                      sidecar: str | None = None) -> dict:
+                      sidecar: str | None = None, sidecar_lang: str | None = None) -> dict:
     """After a play or seek (``command``): wait until the client is really playing
     ``item_id`` (``wait_started`` after a play, ``wait_playing`` after a seek), then turn
     on its ``lang`` subtitles (``pick_subtitle``) with ``SetSubtitleStreamIndex``, unless
-    a full ``lang`` stream is already on. ``set`` means confirmed: the client reported the
+    a full ``lang`` stream is already on (when ``lang`` names a region or script, one as
+    close to it as the stream picked). ``set`` means confirmed: the client reported the
     stream on afterwards (the command is sent up to ``SUBTITLE_SENDS`` times when it
     didn't, within ``SUBTITLE_TOTAL`` seconds in all). Never raises; ``note`` says why when
     it wasn't set."""
@@ -559,7 +562,8 @@ def turn_on_subtitles(client: JellyfinClient, target: dict, item_id: str, lang: 
     source = next((m for m in sources if m.get("Id") == state.get("MediaSourceId")),
                   None) or (sources[0] if sources else {})
     streams = source.get("MediaStreams") or []
-    stream, how = pick_subtitle(streams, lang, track=track, sidecar=sidecar)
+    stream, how = pick_subtitle(streams, lang, track=track, sidecar=sidecar,
+                                sidecar_lang=sidecar_lang)
     if stream is None:
         out["note"] = how
         return out
@@ -571,7 +575,12 @@ def turn_on_subtitles(client: JellyfinClient, target: dict, item_id: str, lang: 
     current = state.get("SubtitleStreamIndex")
     on = next((m for m in streams if m.get("Type") == "Subtitle"
                and m.get("Index") == current), None)
-    if _is_full(on, lang):  # already showing them: leave the client's choice alone
+    # Asked for pt-BR with por on: the file's own pt-BR stream is the one wanted. Jellyfin may
+    # list that as por too, so a subtitle file goes by its name.
+    picked = sidecar_lang if how == "sidecar" and sidecar_lang else stream.get("Language")
+    closer = on is not None and names_region(lang) and lang_matches(picked, lang) \
+        and region_gap(picked, lang) < region_gap(on.get("Language"), lang)
+    if _is_full(on, lang) and not closer:  # already on: leave the client's choice alone
         describe(on, how if on is stream else "language")
         out["set"] = True
         out["note"] = f"{lang} subtitles were already on (stream {current}); left as they were."

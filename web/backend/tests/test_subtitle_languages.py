@@ -11,6 +11,7 @@ from pathlib import Path
 import pytest
 
 from quipclipper import subtitles as subs
+from quipclipper.languages import is_tag
 from quipclipper_web import jellyfin, media_links, youtube_items
 
 APP_JS = Path(__file__).resolve().parents[2] / "frontend" / "app.js"
@@ -65,8 +66,10 @@ def test_the_page_reads_a_sidecars_language_as_the_server_does():
     js = APP_JS.read_text()
     fns = [re.search(rf"^function {n}\(.*?^}}", js, re.M | re.S).group(0)
            for n in ("playOnLang", "sidecarLang")]
-    # The page sends a language's two or three letters; the server compares them.
-    want = {"es": "es", "hi.en": "en", "hi": "hi", "pt-BR": "pt", "hi.pt-BR": "pt",
+    # The page sends the language with its script and region; the server compares them.
+    want = {"es": "es", "hi.en": "en", "hi": "hi", "pt-BR": "pt-br", "hi.pt-BR": "pt-br",
+            "pt_BR": "pt-br", "es-419": "es-419", "zh-Hant": "zh-hant",
+            "zh-Hant-TW": "zh-hant-tw", "zh-yue": "zh", "fr-forced": "fr", "en-sdh": "en",
             "forced.ger": "ger", "commentary.en": "en", "sdh": "", "english": "", "und": ""}
     names = [f"Film.{tag}.srt" for tag in want]
     out = subprocess.run(["node", "-e", "\n".join(fns) + f"\nconsole.log(JSON.stringify("
@@ -75,4 +78,4 @@ def test_the_page_reads_a_sidecars_language_as_the_server_does():
     assert dict(zip(want, json.loads(out))) == want
     for name, lang in zip(names, want.values()):
         read = subs.sidecar_language("/m/Film.mkv", name)
-        assert not lang or subs.lang_matches(read, lang), name
+        assert not lang or (subs.lang_matches(read, lang) and is_tag(lang)), name

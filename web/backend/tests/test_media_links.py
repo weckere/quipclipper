@@ -235,6 +235,18 @@ def test_subtitles_in_a_language_skip_forced(env):
     assert vtt.text.startswith("WEBVTT") and vtt.headers["content-type"].startswith("text/vtt")
 
 
+def test_a_region_picks_its_sidecar_and_a_bad_tag_is_refused(env):
+    c, film = env["c"], env["film"]
+    for tag in ("zh-Hans", "zh-Hant-TW", "es-ES", "es-419"):
+        film.with_name(f"{film.stem}.{tag}.srt").write_text(
+            "1\n00:00:01,000 --> 00:00:02,000\nx\n")
+    for asked, name in (("zh-hant-tw", "zh-Hant-TW"), ("es-419", "es-419")):
+        got = _payload(_link(c, film, subtitles=asked)["subtitles_url"])
+        assert got["x"].endswith(f".{name}.srt")
+    r = c.get("/api/media/link", params={"path": str(film), "subtitles": "../x"})
+    assert r.status_code == 400 and "language tag such as" in r.json()["detail"]
+
+
 def test_no_subtitles_in_that_language_is_null(env, monkeypatch):
     from quipclipper import subtitles as subs
     monkeypatch.setattr(subs, "list_embedded_tracks", lambda v: [

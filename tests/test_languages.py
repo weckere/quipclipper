@@ -4,7 +4,9 @@ from itertools import product
 
 import pytest
 
-from quipclipper.languages import _FORMS, _LANGUAGE, lang_matches, region_gap, two_letter
+from quipclipper.languages import (
+    _FORMS, _LANGUAGE, is_tag, lang_matches, names_region, region_gap, two_letter,
+)
 from quipclipper.subtitles import SubtitleTrack, best_track, find_sidecar
 
 # Every language whose bibliographic (639-2/B) and terminological (639-2/T) codes differ.
@@ -90,3 +92,18 @@ def test_a_sidecar_is_found_by_any_code_of_its_language(tmp_path):
     found = {want: find_sidecar(video, want).name for want in ("spa", "deu", "de", "por")}
     assert found == {"spa": "movie.es.srt", "deu": "movie.ger.srt", "de": "movie.ger.srt",
                      "por": "movie.pt-BR.srt"}
+
+
+def test_names_region():
+    assert all(map(names_region, ("pt-BR", "pob", "zh_Hant", "es-419")))
+    assert not any(map(names_region, ("pt", "por", "", None, "english")))
+
+
+def test_is_tag():
+    for tag in ("es", "spa", "english", "pt-BR", "zh-Hant", "zh-hant-tw", "es-419", "zh-yue",
+                "de-1996", "sl-rozaj-biske", "zh-cmn-Hans-CN"):
+        assert is_tag(tag), tag
+    for tag in ("", "e", "419", "e n", "es ", "es\n", "pt_BR", "es-41", "es-", "-es", "es--419",
+                "es-419-MX", "pt-BR-Latn", "x-mine", "../es", "eſ", "englishes",
+                "de" + "-abcde" * 6):
+        assert not is_tag(tag), tag

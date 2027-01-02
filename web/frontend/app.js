@@ -7399,11 +7399,13 @@ const playTargetName = (t) => `${t.name} on ${t.host}` + (t.player ? ` · ${t.pl
 const playOnAt = (start, before = 0) => Math.max(0, start - Math.max(PLAY_LEAD_IN, before));
 const playOnName = (s) => (s.device || "Unnamed device") + (s.client ? ` (${s.client})` : "");
 
-/** A language to ask for subtitles in: a tag's two or three letters ("pt-BR" is "pt"), or
- * "" when it says none. A signed link, which a TV app plays from, takes no longer code. */
+/** A language to ask for subtitles in: a tag's two or three letters with the script and region
+ * it names ("pt_BR" is "pt-br", "es-419" itself), or "" when it says none. Whatever else a file
+ * name hangs on it is left out ("fr-forced" is "fr"). */
 function playOnLang(tag) {
-  const m = /^[a-z]{2,3}(?=$|-)/i.exec(tag || "");
-  return m && m[0].toLowerCase() !== "und" ? m[0].toLowerCase() : "";
+  const m = /^([a-z]{2,3})(-[a-z]{4})?(-(?:[a-z]{2}|[0-9]{3}))?(?=$|-)/
+    .exec(String(tag || "").toLowerCase().replace(/_/g, "-"));
+  return m && m[1] !== "und" ? m[0] : "";
 }
 /** The language in a sidecar's name, or "": "Film.hi.en.srt" beside "Film.mkv" is "en" (read
  * as the server reads it, _sidecar_tags in subtitles.py: hi is a flag beside another code). */

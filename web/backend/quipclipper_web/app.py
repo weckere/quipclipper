@@ -58,6 +58,7 @@ from quipclipper.clip import (
 )
 from quipclipper import transcribe as stt
 from quipclipper import updates as updates_mod
+from quipclipper.languages import is_tag
 from quipclipper.models import Cue, Match, format_timestamp
 from quipclipper.naming import (
     DEFAULT_CLIP_TEMPLATE,
@@ -384,6 +385,17 @@ class UpdateSettings(BaseModel):
     daily: bool
 
 
+def _subtitle_tag(tag: str | None) -> str | None:
+    """The language a request asks for subtitles in, in lower case; None for none. 400 when
+    it isn't written as a language tag."""
+    if tag is None:
+        return None
+    if not is_tag(tag):
+        raise HTTPException(status_code=400, detail="subtitles takes a language tag such as "
+                            f"eng, pt-BR, zh-Hant or es-419, not {tag[:40]!r}.")
+    return tag.lower()
+
+
 class JellyfinPlayRequest(BaseModel):
     """JSON body for POST /api/jellyfin/play (M22): start a library file on a client."""
 
@@ -393,9 +405,9 @@ class JellyfinPlayRequest(BaseModel):
     path: str
     # Where to start, in seconds into the file. The web UI sends a little before the line.
     at: float = Field(0.0, ge=0, allow_inf_nan=False)
-    # Turn these subtitles on once it plays (M27): a language code, "eng" or "en". Omitted:
-    # the client's own subtitle choice stands.
-    subtitles: str | None = Field(None, min_length=2, max_length=8, pattern=r"^[A-Za-z-]+$")
+    # Turn these subtitles on once it plays (M27): a language tag, "eng", "en" or "pt-BR"
+    # (_subtitle_tag checks it). Omitted: the client's own subtitle choice stands.
+    subtitles: str | None = None
     # The embedded subtitle track (s:N) the line was found in, so that one is turned on
     # when it is in that language. Without it a sidecar in that language is looked for.
     track: int | None = Field(None, ge=0)
@@ -407,7 +419,7 @@ class PlaySendRequest(BaseModel):
 
     path: str
     at: float = Field(0.0, ge=0, allow_inf_nan=False)
-    subtitles: str | None = Field(None, min_length=2, max_length=8, pattern=r"^[A-Za-z-]+$")
+    subtitles: str | None = None
     track: int | None = Field(None, ge=0)
 
 
@@ -1383,6 +1395,7 @@ def create_app(settings: Settings | None = None,
     def jellyfin_play(req: JellyfinPlayRequest) -> dict:
         """Play a library file on a Jellyfin client, starting at ``at`` (M22). The file is
         found in the path index; a client already playing it just seeks there."""
+        lang = _subtitle_tag(req.subtitles)
         index = _jf_required()
         p = _resolve(req.path)
         if not p.is_file():
@@ -1422,17 +1435,19 @@ def create_app(settings: Settings | None = None,
                "client": target.get("Client"), "item_id": item["id"],
                "title": item.get("title"), "path": str(p), "at": req.at,
                "command": command}
-        if req.subtitles:
+        if lang:
             # Which subtitles the line came from: the track it names, else a sidecar in
-            # that language next to the file (what a search would have read first).
-            sidecar = None
+            # that language (and region, when it names one) next to the file: what a search
+            # would have read first.
+            sidecar = sidecar_lang = None
             if req.track is None:
                 with contextlib.suppress(OSError):
-                    side = find_sidecar(p, (req.subtitles.lower(),))
-                    sidecar = side.name if side is not None else None
+                    side = find_sidecar(p, (lang,))
+                    if side is not None:
+                        sidecar, sidecar_lang = side.name, sidecar_language(p, side.name)
             out["subtitles"] = jellyfin.turn_on_subtitles(
-                client, target, item["id"], req.subtitles.lower(), command=command,
-                track=req.track, sidecar=sidecar)
+                client, target, item["id"], lang, command=command,
+                track=req.track, sidecar=sidecar, sidecar_lang=sidecar_lang)
         return out
 
     # --- play targets (M27): a paired app plays the lines it is sent ----------------------
@@ -1520,11 +1535,11 @@ def create_app(settings: Settings | None = None,
         """Play a library file on a play target from ``at`` (M27). The path is checked
         before anything is queued; the request waits up to 10 s for the target to collect
         it (409 when it doesn't), then up to 10 s for what it did (``result``, else null)."""
+        lang = _subtitle_tag(req.subtitles)
         path = await run_in_threadpool(_play_resolve, req.path)
         sender = _play_sender(request)
         client = request.state.client
-        payload = {"path": path, "at": req.at,
-                   "subtitles": req.subtitles.lower() if req.subtitles else None,
+        payload = {"path": path, "at": req.at, "subtitles": lang,
                    "track": req.track, "from": sender}
         try:
             return await play.send(target_id, payload,
@@ -3807,8 +3822,7 @@ def create_app(settings: Settings | None = None,
     def media_link(
         request: Request,
         path: str = Query(...),
-        subtitles: str | None = Query(None, min_length=1, max_length=16,
-                                      pattern=r"^[A-Za-z]{2,3}(?:-[A-Za-z0-9]{1,8})?$"),
+        subtitles: str | None = Query(None),
         track: int | None = Query(None, ge=0),
         subtitles_format: str = Query("srt", pattern="^(srt|vtt)$"),
         start: float | None = Query(None, ge=0),
@@ -3821,6 +3835,7 @@ def create_app(settings: Settings | None = None,
         With ``start`` (s) the link is an HLS playlist of the whole file that starts at
         the keyframe at or before it (D-137, for players that take no start time);
         ``starts_at`` says where that is. The subtitles keep the file's timeline."""
+        _subtitle_tag(subtitles)
         if youtube_items.parse_ref(path) is not None or epub_items.parse_ref(path)[1] is not None:
             raise HTTPException(status_code=400, detail="Only files in the media roots get "
                                 "signed links (not YouTube items or audiobook chapters).")

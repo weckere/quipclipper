@@ -662,7 +662,8 @@ COMMANDS: tuple[Command, ...] = (
                     Param("at", "float", "Where to start, in seconds.", where=BODY,
                           default=0.0),
                     Param("subtitles", "str", "Turn these subtitles on once it plays: a "
-                          "language code such as eng (or en).", where=BODY),
+                          "language code such as eng (or en), with a region or script to "
+                          "get that one (pt-BR, zh-Hant, es-419).", where=BODY),
                     Param("track", "int", "The embedded subtitle track (s:N) the line was "
                           "found in, so that one is the one turned on.", where=BODY)),
             ui="Play on… (a search hit, a match in the workspace, the workspace selection)"),
@@ -690,7 +691,8 @@ COMMANDS: tuple[Command, ...] = (
                     Param("at", "float", "Where to start, in seconds.", where=BODY,
                           default=0.0),
                     Param("subtitles", "str", "Turn these subtitles on: a language code "
-                          "such as eng (or en).", where=BODY),
+                          "such as eng (or en), with a region or script to get that one "
+                          "(pt-BR, zh-Hant, es-419).", where=BODY),
                     Param("track", "int", "The embedded subtitle track (s:N) the line was "
                           "found in.", where=BODY)),
             ui="Play on… (a paired TV app in the list)"),

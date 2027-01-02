@@ -1540,7 +1540,7 @@ from a bookmark or the waveform), or earlier when **Before** pads the selection 
 than a second; with nothing selected, from the playhead.
 
 **Subtitles:** the ones the line was found in come on with it: that very track, or the
-subtitle file beside the video. For a selection in the workspace it is the track picked under
+subtitle file beside the video (`movie.pt-BR.srt`, not the `movie.pt-PT.srt` next to it). For a selection in the workspace it is the track picked under
 **Subtitles**. A line from a machine transcript leaves the player's subtitles as they are. On a
 Jellyfin client the menu says whether they came on, a few seconds after the file starts.
 
@@ -1567,7 +1567,8 @@ quipclipper jellyfin.play "/srv/shows/…/S03E26.mkv" --session bravia --at 1233
 `--session` is a session id from `nowplaying --all`, or part of a device, user or client
 name; `--at` is seconds into the file. Search first and pass a hit's `start` (less a
 second) as `--at` to play a line found with `search`. `--subtitles` turns that language's
-subtitles on (`es` and `spa` alike), and `--track` names the hit's `track`, so that very
+subtitles on (`es` and `spa` alike; `pt-BR`, `zh-Hant` or `es-419` for that very kind, when the
+file has it), and `--track` names the hit's `track`, so that very
 one comes on.
 
 ### Titles, posters and the clips library (Jellyfin)

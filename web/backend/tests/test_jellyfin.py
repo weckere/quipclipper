@@ -1152,6 +1152,71 @@ def test_play_turns_on_the_sidecar_the_line_was_found_in(fake, tmp_path, known, 
     assert out["subtitles"]["title"] == "English (SRT)"
 
 
+def _sidecars(ep, **listed) -> list[dict]:
+    """A subtitle file beside ``ep`` for each tag (``pt_BR`` is ``S03E26.pt-BR.srt``) and
+    the streams Jellyfin lists for them, from index 2, in the languages given."""
+    streams = []
+    for i, (tag, lang) in enumerate(listed.items(), start=2):
+        name = f"{ep.stem}.{tag.replace('_', '-')}.srt"
+        (ep.parent / name).write_text("1\n00:00:01,000 --> 00:00:02,000\nOi\n")
+        streams.append(_sub(i, lang, external=True, path=f"/shows/x/{name}"))
+    return streams
+
+
+@pytest.mark.parametrize("listed, asked, index", [
+    # Jellyfin's codes for the two: 10.10's, 10.11's, and one that tells nothing apart.
+    ({"pt_PT": "por", "pt_BR": "pob"}, "pt-BR", 3),
+    ({"pt_PT": "pt-pt", "pt_BR": "pt-br"}, "pt-BR", 3),
+    ({"pt_PT": "por", "pt_BR": "por"}, "pt-BR", 3),
+    ({"pt_BR": "por", "pt_PT": "por"}, "pt-PT", 3),
+    ({"es_ES": "spa", "es_419": "spa"}, "es-419", 3),
+    ({"zh_Hans": "chi", "zh_Hant": None}, "zh-Hant", 3),
+    ({"zh_Hans": "chi", "zh_Hant": "qqq"}, "zh-Hant", 3),  # a code nobody knows
+])
+def test_play_turns_on_the_sidecar_of_the_region_asked_for(fake, tmp_path, known, clock,
+                                                           listed, asked, index):
+    root, ep = known
+    fake.sessions, fake.streams[EP_ID] = _sub_tv(), _sidecars(ep, **listed)
+    c = _playing(_client(_env(fake, tmp_path, root)))
+    out = _play_subs(c, ep, subtitles=asked)["subtitles"]
+    assert (out["set"], out["index"], out["match"]) == (True, index, "sidecar")
+    # The client put the other one on by itself: it is replaced.
+    fake.general.clear()
+    fake.sessions, fake.auto_sub = _sub_tv(), 2
+    out = _play_subs(c, ep, subtitles=asked)["subtitles"]
+    assert (out["set"], out["index"], out["note"]) == (True, index, None)
+    assert [b["Arguments"]["Index"] for _, b in fake.general] == [str(index)]
+
+
+def test_play_without_that_region_turns_on_the_language(fake, tmp_path, known, clock):
+    root, ep = known
+    c = _playing(_client(_env(fake, tmp_path, root)))
+    # The subtitle file is there, but Jellyfin hasn't scanned it: its other Portuguese.
+    _sidecars(ep, pt_BR="por")
+    fake.sessions, fake.streams[EP_ID] = _sub_tv(), [_sub(2, "eng"), _sub(3, "por")]
+    out = _play_subs(c, ep, subtitles="pt-BR")["subtitles"]
+    assert (out["set"], out["index"], out["match"]) == (True, 3, "language")
+    # That one is on already, and nothing says it is closer (an untagged one doesn't).
+    fake.streams[EP_ID].append(_sub(4, None))
+    fake.general.clear()
+    fake.sessions, fake.auto_sub = _sub_tv(), 3
+    for track in (None, 2):
+        out = _play_subs(c, ep, subtitles="pt-BR", track=track)["subtitles"]
+        assert out["set"] is True and fake.general == []
+
+
+def test_play_asked_for_the_plain_language_leaves_any_region_on(fake, tmp_path, known, clock):
+    root, ep = known
+    fake.sessions, fake.streams[EP_ID] = _sub_tv(), _sidecars(ep, pt="por", pt_BR="pob")
+    c = _playing(_client(_env(fake, tmp_path, root)))
+    out = _play_subs(c, ep, subtitles="pt")["subtitles"]
+    assert (out["index"], out["match"]) == (2, "sidecar")
+    fake.general.clear()
+    fake.sessions, fake.auto_sub = _sub_tv(), 3
+    out = _play_subs(c, ep, subtitles="pt")["subtitles"]
+    assert (out["set"], out["index"]) == (True, 3) and fake.general == []
+
+
 def test_play_waits_until_the_playback_has_really_started(fake, tmp_path, known, clock,
                                                           monkeypatch):
     # The TV reports the file at once, before its player has the tracks (a subtitle
@@ -1353,9 +1418,14 @@ def test_play_subtitles_never_fail_the_play(fake, tmp_path, known, clock):
     fake.sessions, fake.streams = _sub_tv(), {}
     out = _play_subs(c, ep, subtitles="eng")
     assert out["subtitles"]["set"] is False and fake.general == []
-    # A bad language code is the request's fault.
-    assert c.post("/api/jellyfin/play", json={"session": "tv", "path": str(ep),
-                                              "subtitles": "e n"}).status_code == 422
+    # A bad language tag is the request's fault, and nothing plays.
+    fake.sessions = _sub_tv()
+    fake.commands.clear()
+    for bad in ("", "e", "e n", "pt_BR", "es-41", "es--419", "pt-", "419", "x" * 9):
+        r = c.post("/api/jellyfin/play", json={"session": "tv", "path": str(ep),
+                                               "subtitles": bad})
+        assert r.status_code == 400 and "language tag such as" in r.json()["detail"], bad
+    assert fake.commands == []
 
 
 def test_pick_subtitle_ranks_like_search():

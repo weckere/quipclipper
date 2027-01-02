@@ -7,6 +7,8 @@ ffprobe and Jellyfin each use their own, so every comparison goes through here.
 
 from __future__ import annotations
 
+import re
+
 # Every language with a two-letter code, by the Library of Congress's ISO 639-2 list
 # (https://www.loc.gov/standards/iso639-2/): the 639-1 code, the 639-2/T one (also the 639-3
 # one), the 639-2/B one where it differs, then withdrawn codes old files still carry. Bokmål
@@ -43,6 +45,20 @@ _FORMS = {
 }
 
 _LANGUAGE = {code: group.split()[0] for group in _SAME.split(",") for code in group.split()}
+
+# A language tag as BCP 47 writes one: a language (``pt``, ``spa``), then any of an extended
+# language (``zh-yue``), a script (``zh-Hant``), a region (``pt-BR``, ``es-419``) and variants
+# (``de-1996``), in that order. No extensions or private use (``-u-…``, ``x-…``).
+_TAG_RE = re.compile(r"(?:[a-z]{2,3}(?:-[a-z]{3}){0,3}|[a-z]{4,8})(?:-[a-z]{4})?"
+                     r"(?:-(?:[a-z]{2}|[0-9]{3}))?(?:-(?:[a-z0-9]{5,8}|[0-9][a-z0-9]{3}))*",
+                     re.IGNORECASE | re.ASCII)
+TAG_MAX = 35  # the longest RFC 5646 (4.4.1) asks anyone to make room for
+
+
+def is_tag(tag: str) -> bool:
+    """Whether ``tag`` is written as a language tag is; not whether the language exists."""
+    return len(tag) <= TAG_MAX and _TAG_RE.fullmatch(tag) is not None
+
 
 def _parse(tag: str | None) -> tuple[str, str | None, str]:
     """A tag in lower case with hyphens, its language's first code (None when the table
@@ -82,6 +98,12 @@ def region_gap(tag: str | None, want: str | None) -> int:
     if not a or not b:
         return 1
     return 1 if a.startswith(b + "-") or b.startswith(a + "-") else 2
+
+
+def names_region(tag: str | None) -> bool:
+    """Whether a tag names a region, script or form of its language: ``pt-BR`` and ``pob``
+    do, ``pt`` and ``por`` don't."""
+    return bool(_parse(tag)[2])
 
 
 def two_letter(tag: str) -> str | None:

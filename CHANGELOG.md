@@ -111,8 +111,13 @@ Every commit on `dev` that changes behaviour adds a line under **Unreleased**;
   and the languages YouTube captions are fetched in. Asking for a region or script (`pt-BR`,
   `zh-Hant`) now finds the language's other subtitles when it has none of that kind. A file
   indexed from the wrong embedded track keeps it until you index it again.
-- **Play on… reads the language of a `movie.pt-BR.srt`** (`pt`), instead of asking for the
-  server's first subtitle language.
+- **Play on… turns on the very subtitles a line was found in when their name has a region or
+  script.** For a line from `movie.pt-BR.srt` it asks for `pt-br`, so a `movie.pt-PT.srt` beside it
+  no longer comes on instead; without a stream of that kind, another of the language does. It used
+  to ask for the server's first subtitle language. `subtitles` of `POST /api/jellyfin/play`, `POST
+  /api/play/targets/{id}` and `GET /api/media/link` (`--subtitles` of `jellyfin.play`, `play.send`
+  and `media.link`) takes any language tag, with digits too (`es-419`, `zh-Hant-TW`), and
+  answers anything else with a `400` that says what it takes, instead of a `422`.
 - **Subtitles turned on by a play no longer flicker off first on a TV.** The server sent the
   command as soon as the position moved, a moment before Jellyfin for Android TV's player has
   the file's subtitle tracks, and the app then turned subtitles off until the command was sent

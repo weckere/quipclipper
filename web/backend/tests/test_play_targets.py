@@ -469,6 +469,9 @@ def test_a_path_outside_the_roots_is_refused_before_queueing(env):
     r = c.post(f"/api/play/targets/{tv_id}", json={"path": str(env["film"]), "at": -1},
                headers=CSRF)
     assert r.status_code == 422
+    r = c.post(f"/api/play/targets/{tv_id}", json={"path": str(env["film"]),
+                                                   "subtitles": "pt_BR"}, headers=CSRF)
+    assert r.status_code == 400 and "language tag such as" in r.json()["detail"]
     _register(c, tv)   # nothing was queued
 
 
